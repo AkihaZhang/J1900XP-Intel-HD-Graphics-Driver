@@ -1,0 +1,57 @@
+; J1900XP experimental GDI-only driver. No Direct3D HAL.
+[Version]
+Signature="$Windows NT$"
+Class=Display
+ClassGUID={4D36E968-E325-11CE-BFC1-08002BE10318}
+Provider=%Team%
+DriverVer=12/20/2026,0.1.0.0
+
+[Manufacturer]
+%Team%=Models,NTx86.5.1,NTx86.5.2
+
+[Models.NTx86.5.1]
+%Adapter%=J19,PCI\VEN_8086&DEV_0F31
+
+[Models.NTx86.5.2]
+; Exclude NT 5.2 and later.
+
+[SourceDisksNames]
+1=%Media%,,,
+[SourceDisksFiles]
+j19mp.sys=1
+j19disp.dll=1
+[DestinationDirs]
+Mini=12
+DisplayFiles=11
+
+[J19]
+CopyFiles=Mini,DisplayFiles
+[Mini]
+j19mp.sys
+[DisplayFiles]
+j19disp.dll
+
+[J19.SoftwareSettings]
+AddReg=Graphics
+[Graphics]
+HKR,,InstalledDisplayDrivers,0x00010000,j19disp
+HKR,,VgaCompatible,0x00010001,0
+HKR,,DefaultSettings.BitsPerPel,0x00010001,32
+HKR,,DefaultSettings.XResolution,0x00010001,800
+HKR,,DefaultSettings.YResolution,0x00010001,600
+HKR,,DefaultSettings.VRefresh,0x00010001,1
+
+[J19.Services]
+AddService=j19mp,0x00000002,J19Service
+[J19Service]
+DisplayName=%Adapter%
+ServiceType=1
+StartType=1
+ErrorControl=0
+LoadOrderGroup=Video
+ServiceBinary=%12%\j19mp.sys
+
+[Strings]
+Team="J1900XP Project"
+Adapter="J1900XP Valleyview 0F31 (experimental GDI only)"
+Media="J1900XP 0.1.0 x86"

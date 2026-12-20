@@ -1,0 +1,95 @@
+"""Cross build for XP SP2/SP3 x86. Runs on the host. No installation."""
+from pathlib import Path
+import os, sys
+import subprocess
+import pefile
+
+if not __debug__:
+    sys.exit("Use Python without -O so PE validation runs.")
+os.chdir(Path(__file__).resolve().parent)
+out = Path("build")
+out.mkdir(exist_ok=True)
+root = Path(os.environ.get("LLVM_MINGW", "../toolchain")).resolve()
+tools = root/"bin"
+libs = root/"i686-w64-mingw32/lib"
+cc = tools/"i686-w64-mingw32-clang"
+os.environ["PATH"] = str(tools)+os.pathsep+os.environ["PATH"]
+
+def run(*args):
+    subprocess.run(list(map(str, args)), check=True)
+
+def finish(file, native):
+    image = pefile.PE(str(file))
+    if native:
+        if file.suffix == ".sys":
+            image.FILE_HEADER.Characteristics &= ~0x2000
+        for sec in image.sections:
+            if sec.Name.rstrip(b'\0') in (b'.text', b'.rdata', b'.data', b'.idata'):
+                sec.Characteristics |= 0x08000000
+    image.OPTIONAL_HEADER.CheckSum = image.generate_checksum()
+    data = image.write()
+    image.close()
+    file.write_bytes(data)
+    p = pefile.PE(data=data)
+    opt = p.OPTIONAL_HEADER
+    assert p.FILE_HEADER.Machine == 0x14c and opt.Magic == 0x10b
+    assert opt.CheckSum == p.generate_checksum()
+    assert (opt.MajorSubsystemVersion,opt.MinorSubsystemVersion) == (5,1)
+    assert (opt.MajorOperatingSystemVersion,opt.MinorOperatingSystemVersion) <= (5,1)
+    assert opt.AddressOfEntryPoint and (opt.Subsystem==1)==native
+    if native:
+        assert p.DIRECTORY_ENTRY_BASERELOC and p.VS_FIXEDFILEINFO
+    if file.name == 'j19disp.dll':
+        exports = {sym.name: sym.address for sym in p.DIRECTORY_ENTRY_EXPORT.symbols}
+        assert exports.get(b'DrvEnableDriver') == opt.AddressOfEntryPoint
+    imports = {d.dll.decode().lower() for d in p.DIRECTORY_ENTRY_IMPORT}
+    permitted = {'j19mp.sys':{'videoprt.sys'},'j19disp.dll':{'win32k.sys'},
+        'j19probe.exe':{'kernel32.dll','user32.dll','advapi32.dll','ole32.dll','oleaut32.dll','setupapi.dll'},
+        'j19d3d.exe':{'kernel32.dll','user32.dll'}}
+    assert imports == permitted[file.name], imports
+    print(file, 'x86 XP 5.1', 'checksum OK', ', '.join(sorted(imports)),flush=True)
+
+sp = os.environ.get('XP_SP', '2')
+if sp not in ('2','3'):
+    sys.exit("XP_SP must be 2 or 3")
+print('Target XP SP'+sp+' x86, NTDDI_VERSION=0x05010'+sp+'00',flush=True)
+common = '-std=c11 -Os -D_WIN32_WINNT=0x0501 -march=i686 -ffreestanding -fno-stack-protector -Wall -Wextra -Werror'.split()
+common += ['-DWINVER=0x0501', '-DNTDDI_VERSION=0x05010'+sp+'00']
+kernel = common + '-Idriver/inc -D_X86_=1 -mno-sse -mno-mmx -mno-stack-arg-probe -fno-builtin -fno-unwind-tables -fno-asynchronous-unwind-tables'.split()
+for unit, name, entry, lib in [('mini','j19mp.sys','DriverEntry@8','videoprt'),
+                                ('display','j19disp.dll','DrvEnableDriver@12','win32k')]:
+    mp = unit == 'mini'
+    obj, res = out/(unit+'.o'), out/(unit+'.res')
+    run(cc,*kernel,*([] if mp else ['-Wno-cast-function-type-mismatch']),
+        '-c','driver/'+unit+'.c','-o',obj)
+    run(tools/'i686-w64-mingw32-windres', *(['-DMINIPORT'] if mp else []),
+        '-O','res','driver/version.rc','-o',res)
+    run(tools/'lld-link','/dll',*(['/driver'] if mp else ['/export:DrvEnableDriver=_DrvEnableDriver@12']),'/subsystem:native,5.01',
+        '/osversion:5.1','/machine:x86','/nodefaultlib','/entry:'+entry,'/release',
+        '/base:0x10000' if mp else '/base:0x100000','/timestamp:0','/out:'+str(out/name),
+        obj,res,libs/('lib'+lib+'.a'))
+    finish(out/name,True)
+(out/'j19.inf').write_bytes(Path('driver/j19.inf').read_text().replace('\n','\r\n').encode('ascii'))
+for unit, sub, dlls in [('probe/j19probe','windows',['setupapi','advapi32','ole32','oleaut32','wbemuuid']),
+                         ('d3dtest/j19d3d','console',[])]:
+    target = out/(Path(unit).name+'.exe')
+    run(cc,*common,'-s','-nostdlib','-Wl,--no-insert-timestamp,--entry,_start,--subsystem,'+sub+':5.01',
+        '-Wl,--major-os-version,5,--minor-os-version,1',unit+'.c','-o',target,
+        '-lkernel32','-luser32',*['-l'+lib for lib in dlls])
+    finish(target,False)
+for src in ['dp2/j19_dp2.c','gen7/j19_blt.c','gen7draw/j19_draw.c']:
+    obj = out/(Path(src).stem+'.o')
+    run(cc,*kernel,'-c',src,'-o',obj)
+    assert not subprocess.check_output([tools/'llvm-nm','--undefined-only',obj]).strip()
+    print(obj, 'offline module, no unresolved imports')
+
+os.environ['LLVM_BIN']=str(tools)
+run('sh','vbecheck/build.sh')
+(out/'j19vbe.com').write_bytes(Path('vbecheck/j19vbe.com').read_bytes())
+print('build/j19vbe.com DOS real-mode inquiry utility')
+# Test-only PE has no Win32 or kernel imports. Its entry is a regular stdcall
+# function for tests/test_trace.py, not a Windows application or driver.
+run(cc,*kernel,'-c','tests/trace.c','-o',out/'trace.o')
+run(tools/'lld-link','/dll','/subsystem:native,5.01','/machine:x86','/nodefaultlib',
+    '/entry:trace@24','/release','/base:0x180000','/timestamp:0','/out:build/trace.pe',
+    *[out/(name+'.o') for name in ('trace','j19_draw','j19_dp2','j19_blt')])

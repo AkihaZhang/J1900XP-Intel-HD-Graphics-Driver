@@ -1,0 +1,46 @@
+#ifndef J19_BLT_H
+#define J19_BLT_H
+
+/* Valleyview / Gen7. Driver-private packet encoding, no device I/O.
+ * Never expose the surface, output or raw packets through an escape or IOCTL.
+ * C89-compatible, including old DDKs without <stdint.h>. */
+#include <limits.h>
+#if CHAR_BIT != 8 || UINT_MAX != 0xffffffffu
+#error The BLT encoder requires an unsigned int of exactly 32 bits.
+#endif
+
+typedef unsigned int j19_blt_u32;
+#define J19_BLT_LINEAR_XRGB8888 1u
+#define J19_BLT_FILL_DWORDS 6u
+#define J19_BLT_COPY_DWORDS 8u
+
+/* The caller MUST own the pinned, non-aliased surface and verify that the
+ * blitter's address space resolves the whole mapping to that surface only.
+ * These fields must be stable and from trusted driver state, never from a
+ * request. gpu_base is a GPU offset, not a CPU pointer or PCI BAR address. */
+typedef struct j19_blt_surface {
+    j19_blt_u32 gpu_base;
+    j19_blt_u32 mapped_bytes;
+    j19_blt_u32 gtt_bytes;  /* exclusive upper limit for this address space */
+    j19_blt_u32 width;
+    j19_blt_u32 height;
+    j19_blt_u32 pitch_bytes;
+    j19_blt_u32 format;
+} j19_blt_surface;
+
+typedef struct j19_blt_rect {
+    j19_blt_u32 x, y, width, height; /* pixels, top-left inclusive */
+} j19_blt_rect;
+
+/* Returns the exact DWORD count, or zero on rejection without writing out.
+ * Use only the returned number of words, never reuse a rejected buffer.
+ * out is private aligned scratch storage, not a mapping of a GPU ring.
+ * The fill value is a packed native pixel, not a Windows COLORREF.
+ * Writes all four bytes, including X. Copy permits overlap within this FB. */
+j19_blt_u32 j19_blt_fill(const j19_blt_surface *fb, j19_blt_rect dst,
+                         j19_blt_u32 pixel, j19_blt_u32 *out,
+                         j19_blt_u32 capacity_dwords);
+j19_blt_u32 j19_blt_copy(const j19_blt_surface *fb, j19_blt_rect dst,
+                         j19_blt_u32 sx, j19_blt_u32 sy, j19_blt_u32 *out,
+                         j19_blt_u32 capacity_dwords);
+#endif

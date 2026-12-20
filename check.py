@@ -1,0 +1,34 @@
+"""One-command checks for a freshly built source tree. Never loads the driver."""
+from pathlib import Path
+import os, sys, subprocess, shlex, hashlib
+
+if not __debug__:
+    sys.exit("Tests require assertions. Do not pass -O.")
+os.chdir(Path(__file__).resolve().parent)
+def run(*args):
+    subprocess.run([str(i) for i in args],check=True)
+
+compiler = shlex.split(os.environ.get('CC','cc'))
+extra = shlex.split(os.environ.get('CHECK_CFLAGS',''))
+for test, sources in {
+    'probe': ['probe/test_parser.c'],
+    'blt': ['gen7/j19_blt.c','gen7/test_blt.c'],
+    'dp2': ['dp2/j19_dp2.c','dp2/test_dp2.c'],
+    'draw': ['dp2/j19_dp2.c','gen7draw/j19_draw.c','gen7draw/test_draw.c']
+}.items():
+    target=Path('build')/('test_'+test)
+    run(*compiler,'-std=c11','-O2','-Wall','-Wextra','-Werror',*extra,*sources,'-o',target)
+    run(target)
+for script in ['tests/test_driver.py','tests/test_tools.py','tests/test_trace.py','vbecheck/test_vbe.py']:
+    run(sys.executable,script)
+inf=Path('build/j19.inf').read_text('ascii')
+assert 'Models,NTx86.5.1,NTx86.5.2' in inf
+assert not any(line.strip() and not line.startswith(';') for line in
+               inf.split('[Models.NTx86.5.2]')[1].split('[')[0].splitlines())
+assert inf.count('PCI')==1 and r'PCI\VEN_8086&DEV_0F31' in inf
+assert 'j19mp.sys=1' in inf and 'j19disp.dll=1' in inf and 'InstalledDisplayDrivers,0x00010000,j19disp' in inf
+assert Path('build/j19vbe.com').read_bytes()==Path('vbecheck/j19vbe.com').read_bytes()
+for name in ['j19mp.sys','j19disp.dll','j19.inf','j19probe.exe','j19d3d.exe','j19vbe.com']:
+    data=(Path('build')/name).read_bytes()
+    print('%s  %s'%(hashlib.sha256(data).hexdigest(),name))
+print('PASS. All checks offline. No XP kernel, firmware, real monitor or GPU tested.')

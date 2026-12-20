@@ -1,0 +1,17 @@
+/build/
+.venv/
+__pycache__/
+*.pyc
+*.com
+*.exe
+*.o
+*.obj
+*.sys
+*.dll
+*.lib
+*.zip
+*.log
+.DS_Store
+j19probe*.txt
+j19d3d*.txt
+J19VBE*.TXT
