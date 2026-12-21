@@ -1,6 +1,6 @@
 """Run the actual x86 SYS and DLL on Unicorn, with deterministic stub DDIs.
 This is a calling-convention, state, and failure-path test. No real Windows
-kernel, firmware, GPU, or rendered framebuffer is involved.
+kernel, firmware, GPU, or physical framebuffer is involved.
 """
 from pathlib import Path
 import struct
@@ -72,6 +72,7 @@ class Mini(Image):
         self.calls=[]
         self.modes={0x110:(800,600,3200),0x122:(1920,1080,7680),0x12a:(800,600,3200),
                     0x11f:(800,600,128),0x130:(1600,900,6400)}
+        self.depth16=set()
         self.mapped=set()
         self.pipe=0
         self.reg={}
@@ -162,6 +163,10 @@ class Mini(Image):
             struct.pack_into('<I',b,40,GTT if ecx!=0x130 else GTT+0xffff000)
             struct.pack_into('<H',b,50,pitch)
             b[54:60]=bytes((8,16,8,8,8,0))
+            if ecx in self.depth16:
+                b[25]=16
+                b[54:60]=bytes((5,11,6,5,5,0))
+                if self.fault=='555': b[56]=5
             if self.fault=='v2':
                 b[31:37]=b[54:60]
                 b[50:60]=bytes(10)
@@ -172,7 +177,9 @@ class Mini(Image):
             w,h,pitch=self.modes[ebx&0x1ff]
             self.length=pitch*h
             delta=self.pipe*4096
-            self.reg={i+delta:x for i,x in [(0x70008,0xc0000000),(0x70180,0x98000000),
+            fmt=0x94000000 if (ebx&511) in self.depth16 else 0x98000000
+            if self.fault=='wrong_format': fmt=0x98000000
+            self.reg={i+delta:x for i,x in [(0x70008,0xc0000000),(0x70180,fmt),
                    (0x6001c,((w-1)<<16)|(h-1)),(0x70188,pitch),(0x7019c,0),(0x70184,0)]}
             for f,r,x in [('bad_pitch',0x70188,0),('other_fb',0x7019c,4096),
                           ('tiled',0x70180,0x98000400),('inactive',0x70008,0x80000000),
@@ -206,12 +213,13 @@ class Display(Image):
         self.live=set()
         self.pals=self.surfs=0
         self.bitmaps=[]
+        self.fallback=[]
         assert self.call(self.entry,0x30101,8,CI)==0
         assert self.call(self.entry,0x30101,12,CI)==1
         ver,n,t=self.get(CI,3)
-        assert ver==0x30000 and n==8
+        assert ver==0x30000 and n==10
         self.f=dict(self.get(t+8*i,2) for i in range(n))
-        assert set(self.f)=={0,1,2,3,4,5,8,41}
+        assert set(self.f)=={0,1,2,3,4,5,8,18,19,41}
     def EngAllocMem(self,flags,n,tag):
         p=self.heap
         self.heap+=(n+15)&~15
@@ -220,7 +228,8 @@ class Display(Image):
         return p
     def EngFreeMem(self,ptr): self.live.remove(ptr)
     def EngCreatePalette(self,kind,n,cols,r,g,b):
-        assert (r,g,b)==(0xff0000,0xff00,0xff)
+        self.palette=(r,g,b)
+        assert self.palette in ((0xff0000,0xff00,0xff),(0xf800,0x7e0,31))
         self.pals+=1
         return 88
     def EngDeletePalette(self,pal):
@@ -228,13 +237,13 @@ class Display(Image):
         self.pals-=1
         return 1
     def EngCreateBitmap(self,w,h,pitch,fmt,flags,pixels):
-        assert fmt==6 and flags&1 and pixels in self.mini.mapped and self.mini.maps>=1
+        assert fmt==(4 if self.palette[2]==31 else 6) and flags&1 and pixels in self.mini.mapped and self.mini.maps>=1
         if self.mini.fault=='bitmap': return 0
         self.bitmaps.append((w,h,pitch))
         self.surfs+=1
         return 77
     def EngAssociateSurface(self,surface,device,hooks):
-        assert (surface,device,hooks)==(77,66,0)
+        assert (surface,device,hooks)==(77,66,0x401)
         return int(self.mini.fault!='associate')
     def EngDeleteSurface(self,surface):
         assert surface==77
@@ -247,12 +256,18 @@ class Display(Image):
         if data: self.put(result,data)
         self.put(written,word(len(data)))
         return status
-    def start(self,index):
+    def EngBitBlt(self,dst,src,mask,clip,xlate,target,pt,maskpt,brush,origin,rop):
+        self.fallback.append(('blt',dst,src,clip,xlate,target,pt,rop))
+        return 1
+    def EngCopyBits(self,dst,src,clip,xlate,target,pt):
+        self.fallback.append(('copy',dst,src,clip,xlate,target,pt))
+        return 1
+    def start(self,index,expected=((800,600),(1920,1080))):
         n=self.call(self.f[41],55,0,0)
-        assert n==2*220 and self.call(self.f[41],55,219,OUT)==0
+        assert n==len(expected)*220 and self.call(self.f[41],55,219,OUT)==0
         assert self.call(self.f[41],55,n,OUT)==n
         dm=OUT+index*220
-        assert self.get(dm+172,2)==[(800,600),(1920,1080)][index]
+        assert self.get(dm+172,2)==expected[index]
         pdev=self.call(self.f[0],dm,0,0,0,512,IN,512,IN+512,0,0,55)
         assert pdev
         self.call(self.f[1],pdev,66)

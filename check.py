@@ -12,6 +12,10 @@ compiler = shlex.split(os.environ.get('CC','cc'))
 extra = shlex.split(os.environ.get('CHECK_CFLAGS',''))
 for test, sources in {
     'probe': ['probe/test_parser.c'],
+    'gtt': ['gtt/j19_gtt.c','gtt/test_gtt.c'],
+    'dd': ['gtt/j19_gtt.c','gen7/j19_blt.c','ddraw/j19_dd.c','ddraw/test_dd.c'],
+    'target': ['gtt/j19_gtt.c','gen7draw/j19_target.c','gen7draw/test_target.c'],
+    'submit': ['gen7/j19_blt.c','submit/j19_submit.c','submit/test_submit.c'],
     'blt': ['gen7/j19_blt.c','gen7/test_blt.c'],
     'dp2': ['dp2/j19_dp2.c','dp2/test_dp2.c'],
     'draw': ['dp2/j19_dp2.c','gen7draw/j19_draw.c','gen7draw/test_draw.c']
@@ -19,7 +23,8 @@ for test, sources in {
     target=Path('build')/('test_'+test)
     run(*compiler,'-std=c11','-O2','-Wall','-Wextra','-Werror',*extra,*sources,'-o',target)
     run(target)
-for script in ['tests/test_driver.py','tests/test_tools.py','tests/test_trace.py','vbecheck/test_vbe.py']:
+for script in ['compat/check_xp.py','compat/test_chain.py','preflight/test_preflight.py',
+               'tests/test_driver.py','tests/test_blit.py','tests/test_tools.py','tests/test_ddraw.py','tests/test_trace.py','vbecheck/test_vbe.py']:
     run(sys.executable,script)
 inf=Path('build/j19.inf').read_text('ascii')
 assert 'Models,NTx86.5.1,NTx86.5.2' in inf
@@ -28,7 +33,7 @@ assert not any(line.strip() and not line.startswith(';') for line in
 assert inf.count('PCI')==1 and r'PCI\VEN_8086&DEV_0F31' in inf
 assert 'j19mp.sys=1' in inf and 'j19disp.dll=1' in inf and 'InstalledDisplayDrivers,0x00010000,j19disp' in inf
 assert Path('build/j19vbe.com').read_bytes()==Path('vbecheck/j19vbe.com').read_bytes()
-for name in ['j19mp.sys','j19disp.dll','j19.inf','j19probe.exe','j19d3d.exe','j19vbe.com']:
+for name in ['j19mp.sys','j19disp.dll','j19.inf','j19probe.exe','j19d3d.exe','j19dd7.exe','j19vbe.com']:
     data=(Path('build')/name).read_bytes()
     print('%s  %s'%(hashlib.sha256(data).hexdigest(),name))
 print('PASS. All checks offline. No XP kernel, firmware, real monitor or GPU tested.')

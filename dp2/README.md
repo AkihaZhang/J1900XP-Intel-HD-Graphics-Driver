@@ -1,31 +1,60 @@
-# DP2 三角形命令解码
+# XP DP2 绘制与清除命令解码
 
-本模块离线解码一小部分 `D3dDrawPrimitives2` 输入，输出三角形顶点与绘制时已知的状态。当前没有注册 Direct3D HAL，没有连接 Gen7，也不接触设备。宿主测试使用手工构造的字节流，尚未采集 XP 运行库的真实命令。
+本模块离线解码部分 [D3dDrawPrimitives2 命令](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ne-d3dhal-_d3dhal_dp2operation)，保留绘制顺序、索引展开后的顶点、状态和清除矩形。输入为按 DDI 格式手工构造的字节流。尚未采集 XP 真机命令，也没有注册 HAL、访问设备或提交 GPU 工作。
 
-## 输入约定
+## 使用方法
 
-`j19_dp2_decode` 接受两个独立的不可变字节区间，分别放命令和顶点。调用方事先处理各自的起始偏移，核实实际可读字节数并保证整个调用期间数据稳定。所有输入、输出和计数指针指向互不重叠的有效内存。不得直接传入用户指针、设备内存或回调结构。顶点区间长度以字节为单位，不能照抄未经换算的 DDI 顶点计数。
+每个独立上下文调用一次 `j19_dp2_init(&ctx, width, height)`，指定已核实的目标宽高，均须在 1 至 2147483647 之间。初始视口覆盖整个目标，渲染状态未知，流尚未绑定。以下例子假设顶点格式为 XYZ 加漫反射颜色。
 
-[命令头](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2command) 为 4 字节，依次为操作码、忽略的保留字节、非零 16 位计数。字段按小端读取，紧接载荷，不擅自补齐。操作码对照[微软 WDK 绑定](https://github.com/microsoft/windows-rs/blob/master/crates/libs/sys/src/Windows/Wdk/Graphics/Direct3D/mod.rs)。
+```c
+j19_dp2_context ctx;
+j19_dp2_event events[8];
+j19_u32 written, offset;
+int rc = j19_dp2_init(&ctx, 640, 480);
+if (rc == J19_DP2_OK) {
+    rc = j19_dp2_decode_events(&ctx, commands, command_bytes,
+                               vertices, vertex_bytes, J19_XYZ_DIFFUSE,
+                               events, 8, &written, &offset);
+}
+```
+
+- 成功后按顺序读取前 `written` 个事件。原样保留 `ctx` 供下一次调用，纯状态命令也会提交状态。流绑定只记录步长，不保留顶点指针。每次调用都要提供当前绘制所需的顶点快照。
+- `J19_DP2_DRAW` 的 `data.draw.triangle` 与原接口格式相同。`data.draw.vertex_offsets[3]` 是三个源顶点的字节偏移，`edge_flags` 保留线框边标志，`viewport` 为绘制时视口。`triangle.state.known` 和 `extra.known` 分别标记基础与扩展状态中已明确设置的字段。
+- `J19_DP2_CLEAR` 的 `data.clear.argb` 为输入色值，`data.clear.rect` 为左上含、右下不含的非空矩形。每个有效矩形消耗一条事件容量。此处只解码，实际执行还需要根据目标像素格式转换颜色。
+- 原 `j19_dp2_decode` 仍逐次独立解码，容量单位为三角形。它新增对 3 和 26 两种索引列表的支持，`vertex_offset` 记录首个顶点的字节偏移。旧结构只提供展开后的顶点，不保留边标志。遇到新增状态、视口或清除会拒绝整个区间，避免悄悄丢失事件。
+
+调用方事先处理命令与顶点的起始偏移，核实可读字节数。输入、上下文、输出和计数指针必须指向有效且互不重叠的内存。输入须为调用期间不可变的私有快照，不能直接使用用户指针、设备地址或回调结构。每个上下文须串行调用。
+
+解析器先在局部副本中检查完整输入与输出容量，成功后才写入结果并更新上下文。输入被拒绝时，原上下文和事件数组不变，`written` 为零，`offset` 为出错命令头在本次输入中的字节位置。成功时 `offset` 等于命令总字节数。容量为零时可传空输出指针，仅在没有输出事件时成功。
+
+## 命令范围
+
+[命令头](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2command) 由操作码、忽略的保留字节和 16 位计数组成。字段按小端读取，紧接载荷，不补齐。除 42 指定情形外，本子集要求非零计数。数值对照[微软 WDK 绑定](https://github.com/microsoft/windows-rs/blob/master/crates/libs/sys/src/Windows/Wdk/Graphics/Direct3D/mod.rs)。
 
 | 操作码 | 支持的载荷与限制 |
 |---|---|
-| [8 · RENDERSTATE](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2renderstate) | 每条两个 DWORD。仅支持 ZENABLE 7（0–2）、CULLMODE 22（1–3）、LIGHTING 137（0 或 1） |
-| [18 · TRIANGLELIST](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2trianglelist) | 整条命令只有一个 WORD 起始顶点索引。头部计数是三角形数，每个取连续 3 个顶点 |
-| [25 · TEXTURESTAGESTATE](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2texturestagestate) | 每条 WORD 阶段、WORD 状态、DWORD 值。仅支持阶段 0 的 COLOROP=SELECTARG1 和 COLORARG1=DIFFUSE |
+| [3 · INDEXEDTRIANGLELIST](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2indexedtrianglelist) | 每个三角形三个 WORD 顶点索引和一个 WORD 边标志。只接受 0x100、0x200、0x400 的组合或零 |
+| [8 · RENDERSTATE](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2renderstate) | 每条两个 DWORD。基础状态为 ZENABLE 7（0–2）、CULLMODE 22（1–3）、LIGHTING 137（0 或 1） |
+| [18 · TRIANGLELIST](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2trianglelist) | 一个 WORD 起始顶点索引，头部计数为三角形数，每个取连续 3 个顶点 |
+| [25 · TEXTURESTAGESTATE](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2texturestagestate) | WORD 阶段、WORD 状态、DWORD 值。只支持阶段 0 的 COLOROP=SELECTARG1 和 COLORARG1=DIFFUSE |
+| [26 · INDEXEDTRIANGLELIST2](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2indexedtrianglelist2) | 整条命令先给一个 WORD 基准索引，再给每个三角形三个 WORD 相对索引。按 32 位相加后逐个检查边界，三条边均可见 |
+| [28 · VIEWPORTINFO](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2viewportinfo) | 单条，四个 DWORD 为 X、Y、宽、高。拒绝空视口和超出目标的视口 |
+| [42 · CLEAR](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2clear) | 标志、颜色、深度位、模板值共 16 字节，紧接计数个 16 字节有符号 RECT。仅清颜色，忽略未选用的深度与模板值 |
 | [50 · SETSTREAMSOURCEUM](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2setstreamsourceum) | 单条，两个 DWORD。要求流号 0 且步长与 FVF 一致 |
-| [52 · DRAWPRIMITIVE](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2drawprimitive) | 每条三个 DWORD，类型 4、起始顶点索引、非零三角形数。要求同一命令区间内先绑定流 0 |
-| [59 · DRAWPRIMITIVE2](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2drawprimitive2) | 同上，第二个 DWORD 改为起始字节偏移，仅接受变换后的 XYZRHW |
+| [52 · DRAWPRIMITIVE](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2drawprimitive) | 每条三个 DWORD，类型 4、起始顶点索引、非零三角形数。要求先绑定步长匹配的流 0 |
+| [59 · DRAWPRIMITIVE2](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2drawprimitive2) | 同上，第二个 DWORD 改为起始字节偏移，只接受变换后的 XYZRHW |
 
-顶点格式由调用方根据已知上下文指定。支持 XYZ + DIFFUSE（0x42，16 字节）或 XYZRHW + DIFFUSE（0x44，20 字节）。输出保留浮点数的原始位和 ARGB 色值，不校验坐标的几何意义。状态的 `known` 位只标记本区间内已收到的赋值。不会猜测初始状态，也不跨调用保持状态。
+扩展接口还解析以下[渲染状态](https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3drenderstatetype)。FILLMODE 8 接受 1–3，SHADEMODE 9 接受 1–2，ZWRITEENABLE 14 与 ALPHABLENDENABLE 27 接受 0 或 1，ZFUNC 23 接受 1–8，COLORWRITEENABLE 168 接受 0–15。
 
-解析器先验证完整输入和输出容量，再写入按绘制顺序排列的三角形。容量单位为三角形。出现未知操作、格式、状态或边界错误会拒绝整个区间，返回错误类别、零个输出和出错命令在区间内的字节偏移。它不处理索引绘制、着色器、变换矩阵、纹理、渲染目标或清屏。完整的 D3D9 程序会产生超出这个子集的命令。
+CLEAR 的 TARGET（1）要求至少一个完全在目标内的矩形，不再次裁剪。TARGET 加 COMPUTERECTS（9）会按视口求交，跳过空交集。此标志组合允许计数为零，表示整个当前视口。原始空矩形、反向矩形和深度或模板清除均拒绝。
 
-## 运行宿主测试
+支持 XYZ + DIFFUSE（0x42，16 字节）或 XYZRHW + DIFFUSE（0x44，20 字节），包括纯状态调用也请传入有效格式。坐标保留浮点位模式，未验证几何意义。暂不解析独立索引缓冲绑定、着色器、变换矩阵、纹理资源或目标切换。
+
+## 宿主测试
 
 ```sh
-cc -std=c89 -pedantic -Wall -Wextra -Werror -O2 j19_dp2.c test_dp2.c -o test_dp2
+cc -std=c11 -pedantic -Wall -Wextra -Werror -O2 j19_dp2.c test_dp2.c -o test_dp2
 ./test_dp2
 ```
 
-测试覆盖非对齐输入、截断头与载荷、多个状态及绘制记录、两种起始偏移、顶点越界、超大计数、输出容量和失败时保持输出不变。
+测试覆盖两种索引布局、跨 65535 的基准索引、截断、边标志、跨调用状态、视口裁剪、容量和失败回滚。另对含状态、清除和多种绘制命令的样本逐位翻转，检查成功输出的边界或失败后的完整性。可以加 `-fsanitize=address,undefined` 运行内存和未定义行为检查。

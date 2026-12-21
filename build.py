@@ -45,6 +45,7 @@ def finish(file, native):
     imports = {d.dll.decode().lower() for d in p.DIRECTORY_ENTRY_IMPORT}
     permitted = {'j19mp.sys':{'videoprt.sys'},'j19disp.dll':{'win32k.sys'},
         'j19probe.exe':{'kernel32.dll','user32.dll','advapi32.dll','ole32.dll','oleaut32.dll','setupapi.dll'},
+        'j19dd7.exe':{'kernel32.dll','user32.dll'},
         'j19d3d.exe':{'kernel32.dll','user32.dll'}}
     assert imports == permitted[file.name], imports
     print(file, 'x86 XP 5.1', 'checksum OK', ', '.join(sorted(imports)),flush=True)
@@ -71,17 +72,23 @@ for unit, name, entry, lib in [('mini','j19mp.sys','DriverEntry@8','videoprt'),
     finish(out/name,True)
 (out/'j19.inf').write_bytes(Path('driver/j19.inf').read_text().replace('\n','\r\n').encode('ascii'))
 for unit, sub, dlls in [('probe/j19probe','windows',['setupapi','advapi32','ole32','oleaut32','wbemuuid']),
-                         ('d3dtest/j19d3d','console',[])]:
+                         ('d3dtest/j19d3d','console',[]), ('ddrawtest/j19dd7','console',[])]:
     target = out/(Path(unit).name+'.exe')
     run(cc,*common,'-s','-nostdlib','-Wl,--no-insert-timestamp,--entry,_start,--subsystem,'+sub+':5.01',
         '-Wl,--major-os-version,5,--minor-os-version,1',unit+'.c','-o',target,
         '-lkernel32','-luser32',*['-l'+lib for lib in dlls])
     finish(target,False)
-for src in ['dp2/j19_dp2.c','gen7/j19_blt.c','gen7draw/j19_draw.c']:
+for src in ['dp2/j19_dp2.c','gen7/j19_blt.c','gen7draw/j19_draw.c',
+            'gtt/j19_gtt.c','submit/j19_submit.c','gen7draw/j19_target.c','ddraw/j19_dd.c']:
     obj = out/(Path(src).stem+'.o')
     run(cc,*kernel,'-c',src,'-o',obj)
-    assert not subprocess.check_output([tools/'llvm-nm','--undefined-only',obj]).strip()
-    print(obj, 'offline module, no unresolved imports')
+    refs=subprocess.check_output([tools/'llvm-nm','--undefined-only',obj],text=True)
+    expected={'_j19_blt_copy','_j19_blt_fill'} if src.startswith('submit/') else set()
+    if src.endswith('/j19_target.c'): expected={'_j19_gtt_describe'}
+    if src.startswith('ddraw/'):
+        expected={'_j19_gtt_describe','_j19_blt_fill','_j19_blt_copy','_j19_blt_transfer'}
+    assert {line.split()[-1] for line in refs.splitlines()} == expected, refs
+    print(obj, 'offline module, checked references')
 
 os.environ['LLVM_BIN']=str(tools)
 run('sh','vbecheck/build.sh')
@@ -92,4 +99,13 @@ print('build/j19vbe.com DOS real-mode inquiry utility')
 run(cc,*kernel,'-c','tests/trace.c','-o',out/'trace.o')
 run(tools/'lld-link','/dll','/subsystem:native,5.01','/machine:x86','/nodefaultlib',
     '/entry:trace@24','/release','/base:0x180000','/timestamp:0','/out:build/trace.pe',
-    *[out/(name+'.o') for name in ('trace','j19_draw','j19_dp2','j19_blt')])
+    *[out/(name+'.o') for name in ('trace','j19_draw','j19_dp2','j19_blt','j19_gtt','j19_submit','j19_target')])
+with pefile.PE(str(out/'trace.pe')) as test:
+    assert not hasattr(test,'DIRECTORY_ENTRY_IMPORT')
+
+run(cc,*kernel,'-c','tests/trace_dd.c','-o',out/'trace_dd.o')
+run(tools/'lld-link','/dll','/subsystem:native,5.01','/machine:x86','/nodefaultlib',
+    '/entry:encode_dd@24','/release','/base:0x180000','/timestamp:0','/out:build/trace_dd.pe',
+    *[out/(name+'.o') for name in ('trace_dd','j19_gtt','j19_blt','j19_dd')])
+with pefile.PE(str(out/'trace_dd.pe')) as test:
+    assert not hasattr(test,'DIRECTORY_ENTRY_IMPORT')

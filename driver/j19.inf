@@ -4,7 +4,7 @@ Signature="$Windows NT$"
 Class=Display
 ClassGUID={4D36E968-E325-11CE-BFC1-08002BE10318}
 Provider=%Team%
-DriverVer=12/20/2026,0.1.0.0
+DriverVer=12/21/2026,0.2.0.0
 
 [Manufacturer]
 %Team%=Models,NTx86.5.1,NTx86.5.2
@@ -53,5 +53,5 @@ ServiceBinary=%12%\j19mp.sys
 
 [Strings]
 Team="J1900XP Project"
-Adapter="J1900XP Valleyview 0F31 (experimental GDI only)"
-Media="J1900XP 0.1.0 x86"
+Adapter="J1900XP Intel HD Graphics 0F31 (experimental GDI only)"
+Media="J1900XP 0.2.0 x86"

@@ -38,3 +38,9 @@ cc -std=c89 -O2 -Wall -Wextra -Werror ../dp2/j19_dp2.c j19_draw.c test_draw.c -o
 - Intel [第 2d 卷，第 276–281 页](https://cdrdv2-public.intel.com/690878/intel-os-gfx-prm-vol2-cmd-ref-structures.pdf#page=276) 定义 VB 和 VE，包括末地址及分量控制。[第 162 页](https://cdrdv2-public.intel.com/690878/intel-os-gfx-prm-vol2-cmd-ref-structures.pdf#page=162) 说明 Valleyview 的内存对象控制字段。
 - Intel [第 7 卷，第 309–310 页](https://cdrdv2-public.intel.com/690890/intel-os-gfx-prm-vol7-3d-media-gpgpu.pdf#page=309) 列出 VF 支持的输入格式与分量顺序。
 - Mesa 22.3.6 [gen7.xml](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-22.3.6/src/intel/genxml/gen7.xml#L548) 的第 63、126、128、548–592、1511–1530 行可核对枚举和位域。[isl.h](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-22.3.6/src/intel/isl/isl.h#L120) 第 120、160 行给出两种格式的编码 64、199。
+
+## 0.2.0 新增的目标和视口状态
+
+`j19_target_encode` 从同一 GGTT 账本中两个不同且固定的句柄取得可写渲染目标和只读状态页。仅支持单样本、非分块 B8G8R8A8_UNORM，按 64 字节行距、偶数行占用、非空视口和授权长度检查。320 字节状态片段包括 RT0、像素着色器绑定表、SF/CLIP 与 CC 视口和裁剪矩形。另有 12 个命令字选择这些状态及绘图区。使用整数生成精确的半整数 IEEE-754 位模式。状态基址必须由未来的提交层正确配置，当前没有生成完整批次、VS/PS 或硬件绘制。
+
+参考 [VLV 2d 第 179 页](https://cdrdv2-public.intel.com/690878/intel-os-gfx-prm-vol2-cmd-ref-structures.pdf#page=179)、[第 221–222 页](https://cdrdv2-public.intel.com/690878/intel-os-gfx-prm-vol2-cmd-ref-structures.pdf#page=221)、[2b 第 19、44、136、171–172 页](https://cdrdv2-public.intel.com/690874/intel-os-gfx-prm-vol2-cmd-ref-instructions.pdf#page=19)及 [Mesa 22.3.6 的 Gen7 字段](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-22.3.6/src/intel/genxml/gen7.xml)。

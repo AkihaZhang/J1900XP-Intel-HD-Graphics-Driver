@@ -1,0 +1,358 @@
+{
+  "SP2": {
+    "advapi32.dll": {
+      "checked": [
+        "RegCloseKey",
+        "RegOpenKeyExW",
+        "RegQueryValueExW"
+      ],
+      "forwarded": {},
+      "sha256": "726b06c58006ff10f718c1d4e9bd1e3c2efaf931f684c4ba325cf0ac6b1a25e6",
+      "version": "5.1.2600.2180"
+    },
+    "d3d9.dll": {
+      "checked": [
+        "Direct3DCreate9"
+      ],
+      "forwarded": {},
+      "sha256": "bfd90679a7c2d5e7581f3235947e3e99b93d20f7e96d2e29ec7485ac90da7579",
+      "version": "5.3.2600.2180"
+    },
+    "ddraw.dll": {
+      "checked": [
+        "DirectDrawCreateEx"
+      ],
+      "forwarded": {},
+      "sha256": "84b193291a32540c56f4046f5d853d83fc645ae743589baff742d601d54854b0",
+      "version": "5.3.2600.2180"
+    },
+    "kernel32.dll": {
+      "checked": [
+        "CloseHandle",
+        "CreateFileA",
+        "CreateFileW",
+        "ExitProcess",
+        "FlushFileBuffers",
+        "FreeLibrary",
+        "GetLastError",
+        "GetModuleFileNameW",
+        "GetModuleHandleA",
+        "GetModuleHandleW",
+        "GetNativeSystemInfo",
+        "GetProcAddress",
+        "GetStdHandle",
+        "GetSystemDirectoryW",
+        "GetSystemInfo",
+        "GetTickCount",
+        "GetVersionExW",
+        "LoadLibraryW",
+        "Sleep",
+        "WideCharToMultiByte",
+        "WriteFile",
+        "lstrcatW",
+        "lstrcmpiW",
+        "lstrcpyW",
+        "lstrcpynW",
+        "lstrlenW"
+      ],
+      "forwarded": {
+        "GetLastError": "NTDLL.RtlGetLastWin32Error"
+      },
+      "sha256": "0a7841f14197177f69d120fe92c55cbb3506b73449e42198ab03432dcbe7f251",
+      "version": "5.1.2600.2180"
+    },
+    "ntdll.dll": {
+      "checked": [
+        "RtlGetLastWin32Error"
+      ],
+      "forwarded": {},
+      "sha256": "0aa3d27eba6a5133701ecee64c4373e68c098f8e9fdff0fdcb509729a79e768a",
+      "version": "5.1.2600.2180"
+    },
+    "ntkrnlmp.exe": {
+      "checked": [
+        "READ_REGISTER_ULONG",
+        "RtlZeroMemory"
+      ],
+      "forwarded": {},
+      "sha256": "f5227376ec2b6a4fc3b4a01ee2bc6b9fd01b1cabf5f2cd6dc68d2f8ec5d3f7c5",
+      "version": "5.1.2600.2180"
+    },
+    "ntoskrnl.exe": {
+      "checked": [
+        "READ_REGISTER_ULONG",
+        "RtlZeroMemory"
+      ],
+      "forwarded": {},
+      "sha256": "4ee2b5d3dd61da2062e0730dca543d82f668d84ef3b90a0c6ec31a209aae268d",
+      "version": "5.1.2600.2180"
+    },
+    "ole32.dll": {
+      "checked": [
+        "CoCreateInstance",
+        "CoInitializeEx",
+        "CoInitializeSecurity",
+        "CoSetProxyBlanket",
+        "CoUninitialize"
+      ],
+      "forwarded": {},
+      "sha256": "b161faa46134f0ea9d2bd345f397999af7a56ac86d51a086367f917d32f0ae0e",
+      "version": "5.1.2600.2180"
+    },
+    "oleaut32.dll": {
+      "checked": [
+        "SysAllocString",
+        "SysFreeString",
+        "VariantClear",
+        "VariantInit"
+      ],
+      "forwarded": {},
+      "sha256": "4397d0fe3ef2cdb85dd811b8743c7700bd4e6d8d3365dcba5286aa10adb2c24a",
+      "version": "5.1.2600.2180"
+    },
+    "setupapi.dll": {
+      "checked": [
+        "SetupDiDestroyDeviceInfoList",
+        "SetupDiEnumDeviceInfo",
+        "SetupDiGetClassDevsW",
+        "SetupDiGetDeviceRegistryPropertyW",
+        "SetupDiOpenDevRegKey"
+      ],
+      "forwarded": {},
+      "sha256": "0b158cf48c865ab1e2bf2032d87ec4c624b1bcd58698cf120439245e931b2778",
+      "version": "5.1.2600.2180"
+    },
+    "user32.dll": {
+      "checked": [
+        "CreateWindowExW",
+        "DestroyWindow",
+        "EnumDisplayDevicesW",
+        "EnumDisplaySettingsW",
+        "GetSystemMetrics",
+        "MessageBoxW",
+        "wsprintfW",
+        "wvsprintfA",
+        "wvsprintfW"
+      ],
+      "forwarded": {},
+      "sha256": "380797a1d74b8c5cc0972f61d546666eb509950be94256a1fbdbc06244bb564a",
+      "version": "5.1.2600.2180"
+    },
+    "videoprt.sys": {
+      "checked": [
+        "VideoPortGetAccessRanges",
+        "VideoPortGetBusData",
+        "VideoPortGetDeviceBase",
+        "VideoPortGetVgaStatus",
+        "VideoPortInitialize",
+        "VideoPortMapMemory",
+        "VideoPortQueryServices",
+        "VideoPortReadRegisterUlong",
+        "VideoPortUnmapMemory",
+        "VideoPortVerifyAccessRanges",
+        "VideoPortZeroMemory"
+      ],
+      "forwarded": {
+        "VideoPortReadRegisterUlong": "NTOSKRNL.READ_REGISTER_ULONG",
+        "VideoPortZeroMemory": "NTOSKRNL.RtlZeroMemory"
+      },
+      "sha256": "e89c49ff047f85728d69c83e3f544f035fa1672ba08e6d78cb454877d0f4c281",
+      "version": "5.1.2600.2180"
+    },
+    "win32k.sys": {
+      "checked": [
+        "EngAllocMem",
+        "EngAssociateSurface",
+        "EngBitBlt",
+        "EngCopyBits",
+        "EngCreateBitmap",
+        "EngCreatePalette",
+        "EngDeletePalette",
+        "EngDeleteSurface",
+        "EngDeviceIoControl",
+        "EngFreeMem"
+      ],
+      "forwarded": {},
+      "sha256": "d279f46a02a90ddecb5b87ab74c5a77f6f01b397b3b372d82ae941ef9a7c2901",
+      "version": "5.1.2600.2180"
+    }
+  },
+  "SP3": {
+    "advapi32.dll": {
+      "checked": [
+        "RegCloseKey",
+        "RegOpenKeyExW",
+        "RegQueryValueExW"
+      ],
+      "forwarded": {},
+      "sha256": "700325258ca7a2bc2d7aa6e3176194d21229bea76ea37beae117bbf87ce4ecd4",
+      "version": "5.1.2600.5512"
+    },
+    "d3d9.dll": {
+      "checked": [
+        "Direct3DCreate9"
+      ],
+      "forwarded": {},
+      "sha256": "f1abf07cc45f9c013b9f53e64820ecb12ac9b1e681b9a1703e30a0637e7d9bb6",
+      "version": "5.3.2600.5512"
+    },
+    "ddraw.dll": {
+      "checked": [
+        "DirectDrawCreateEx"
+      ],
+      "forwarded": {},
+      "sha256": "ac19738c9255b6b48d20ddcf384bddaee0b3ef50f2297512e1750901da9cc72a",
+      "version": "5.3.2600.5512"
+    },
+    "kernel32.dll": {
+      "checked": [
+        "CloseHandle",
+        "CreateFileA",
+        "CreateFileW",
+        "ExitProcess",
+        "FlushFileBuffers",
+        "FreeLibrary",
+        "GetLastError",
+        "GetModuleFileNameW",
+        "GetModuleHandleA",
+        "GetModuleHandleW",
+        "GetNativeSystemInfo",
+        "GetProcAddress",
+        "GetStdHandle",
+        "GetSystemDirectoryW",
+        "GetSystemInfo",
+        "GetTickCount",
+        "GetVersionExW",
+        "LoadLibraryW",
+        "Sleep",
+        "WideCharToMultiByte",
+        "WriteFile",
+        "lstrcatW",
+        "lstrcmpiW",
+        "lstrcpyW",
+        "lstrcpynW",
+        "lstrlenW"
+      ],
+      "forwarded": {
+        "GetLastError": "NTDLL.RtlGetLastWin32Error"
+      },
+      "sha256": "f4ce4ae026c4da40619ec7a846eb65747d84c5ed88a77c425f545fffd53f1973",
+      "version": "5.1.2600.5512"
+    },
+    "ntdll.dll": {
+      "checked": [
+        "RtlGetLastWin32Error"
+      ],
+      "forwarded": {},
+      "sha256": "ad2d62f604472958c8b3c20df29d9b5f8b7878e7831af8db7c669636e16afb7c",
+      "version": "5.1.2600.5512"
+    },
+    "ntkrnlmp.exe": {
+      "checked": [
+        "READ_REGISTER_ULONG",
+        "RtlZeroMemory"
+      ],
+      "forwarded": {},
+      "sha256": "f086434f85441b9c0245d9f17e2d41718fac810310e244839436554e852a70b8",
+      "version": "5.1.2600.5512"
+    },
+    "ntoskrnl.exe": {
+      "checked": [
+        "READ_REGISTER_ULONG",
+        "RtlZeroMemory"
+      ],
+      "forwarded": {},
+      "sha256": "6005a1a1db35481612ef76856a609954990f058bfc42dfa7b0d43402bf3f3dcf",
+      "version": "5.1.2600.5512"
+    },
+    "ole32.dll": {
+      "checked": [
+        "CoCreateInstance",
+        "CoInitializeEx",
+        "CoInitializeSecurity",
+        "CoSetProxyBlanket",
+        "CoUninitialize"
+      ],
+      "forwarded": {},
+      "sha256": "b7ac6f4d77a44d4611843457744b1d98f0f96dda6fd0473339eb2e47052f69a0",
+      "version": "5.1.2600.5512"
+    },
+    "oleaut32.dll": {
+      "checked": [
+        "SysAllocString",
+        "SysFreeString",
+        "VariantClear",
+        "VariantInit"
+      ],
+      "forwarded": {},
+      "sha256": "415a3ac2d5beab89e7151e39e639d97bfdeff9646bd416185ec03d10847eaaa7",
+      "version": "5.1.2600.5512"
+    },
+    "setupapi.dll": {
+      "checked": [
+        "SetupDiDestroyDeviceInfoList",
+        "SetupDiEnumDeviceInfo",
+        "SetupDiGetClassDevsW",
+        "SetupDiGetDeviceRegistryPropertyW",
+        "SetupDiOpenDevRegKey"
+      ],
+      "forwarded": {},
+      "sha256": "b1c5a16a73250dea900ff6ece71f604e2411b4fdfd497564beb7d867a75640bf",
+      "version": "5.1.2600.5512"
+    },
+    "user32.dll": {
+      "checked": [
+        "CreateWindowExW",
+        "DestroyWindow",
+        "EnumDisplayDevicesW",
+        "EnumDisplaySettingsW",
+        "GetSystemMetrics",
+        "MessageBoxW",
+        "wsprintfW",
+        "wvsprintfA",
+        "wvsprintfW"
+      ],
+      "forwarded": {},
+      "sha256": "acd0ae7b4d5f871e148276c6cc4ae3a216e33f67fc78d827c16986e1f945438c",
+      "version": "5.1.2600.5512"
+    },
+    "videoprt.sys": {
+      "checked": [
+        "VideoPortGetAccessRanges",
+        "VideoPortGetBusData",
+        "VideoPortGetDeviceBase",
+        "VideoPortGetVgaStatus",
+        "VideoPortInitialize",
+        "VideoPortMapMemory",
+        "VideoPortQueryServices",
+        "VideoPortReadRegisterUlong",
+        "VideoPortUnmapMemory",
+        "VideoPortVerifyAccessRanges",
+        "VideoPortZeroMemory"
+      ],
+      "forwarded": {
+        "VideoPortReadRegisterUlong": "NTOSKRNL.READ_REGISTER_ULONG",
+        "VideoPortZeroMemory": "NTOSKRNL.RtlZeroMemory"
+      },
+      "sha256": "66be8a1055544c8cebb7125726c1c306a026f3a1764589fcddf3792076af891f",
+      "version": "5.1.2600.5512"
+    },
+    "win32k.sys": {
+      "checked": [
+        "EngAllocMem",
+        "EngAssociateSurface",
+        "EngBitBlt",
+        "EngCopyBits",
+        "EngCreateBitmap",
+        "EngCreatePalette",
+        "EngDeletePalette",
+        "EngDeleteSurface",
+        "EngDeviceIoControl",
+        "EngFreeMem"
+      ],
+      "forwarded": {},
+      "sha256": "09ce59531786345eaa7b3a18aba53c5c6a6278c7134525ba304082bad0dd25e0",
+      "version": "5.1.2600.5512"
+    }
+  }
+}

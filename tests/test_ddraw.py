@@ -1,0 +1,133 @@
+"""Run j19dd7.exe using emulated DD7 vtables. No OS, HAL or hardware."""
+import struct
+import pefile
+from test_tools import MockXP, API, DEVICE, TARGET, SYSTEM, IMPORTS, PIXELS, FILE
+from test_driver import BIN, Image, IN, OUT, word
+
+IMPORTS.update(GetTickCount=0,Sleep=1)
+DD=SYSTEM+r'\ddraw.dll'
+BUSY=0x8876021c
+
+class DDTest(MockXP):
+    def __init__(self,pe,case):
+        super().__init__(pe,case)
+        self.create=self.stub("DirectDrawCreateEx",4)
+        self.buffers={}
+        self.encoder=Image('trace_dd.pe')
+        self.bpp=2 if case=='rgb565' else 4
+        for obj in [API,DEVICE,TARGET]:
+            slots=({2:("Release",1),6:("CreateSurface",4),11:("GetCaps",3),
+                    20:("Normal",3),27:("Id",3)} if obj==API else
+                   {2:("Release",1),5:("Blt",6),22:("Desc",2),25:("Lock",5),32:("Unlock",2)})
+            for slot,(name,n) in slots.items():
+                self.put(obj+16+slot*4,self.stub(name,n,obj))
+
+    def win32(self,name,*a):
+        if name=="CreateFileA":
+            assert self.string(a[0])=="j19dd7.txt" and a[4]==1
+            return FILE
+        if name=="GetTickCount": return self.calls.count("Sleep")*10
+        if name=="LoadLibraryW":
+            assert self.string(a[0],True)==DD
+            return int(self.case!="no_dll")
+        if name=="GetModuleFileNameW": return self.write_wide(a[1],DD)
+        if name=="GetProcAddress":
+            return self.create if self.string(a[1])=="DirectDrawCreateEx" else 0
+        if name=="DirectDrawCreateEx":
+            assert a[0]==1 and not a[3] and self.uc.mem_read(a[2],16)==bytes.fromhex(
+                'c05ee6159c3bd211b92f00609797ea5b')
+            if self.case=="no_hal": return 0x80004005
+            self.put(a[1],API)
+            self.live.add(API)
+            return 0
+        return super().win32(name,*a)
+
+    def d3d(self,name,obj,*a):
+        def rect(addr):
+            return struct.unpack('<4i',self.uc.mem_read(addr,16)) if addr else (0,0,64,64)
+        if name=="Release": self.live.remove(obj)
+        elif name=="Normal": assert a==(0,8)
+        elif name=="Id":
+            self.uc.mem_write(a[0],b"C:\\PRIVATE\\test.dll\0")
+            self.put(a[0]+1032,0x8086,0x162 if self.case=="ivy" else 0xf31)
+        elif name=="GetCaps":
+            assert not a[1]
+            self.put(a[0]+4,0x40 if self.case=="no_fill" else 0x4000040)
+        elif name=="CreateSurface":
+            assert struct.unpack('<IIII',self.uc.mem_read(a[0],16))==(124,7,64,64)
+            assert self.uc.mem_read(a[0]+104,4)==struct.pack('<I',0x4040)
+            ptr=TARGET if self.buffers else DEVICE
+            if ptr==TARGET and self.case=="alloc": return 0x8007000e
+            self.live.add(ptr)
+            self.buffers[ptr]=[0x9999]*4096
+            self.put(a[1],ptr)
+        elif name=="Desc":
+            self.put(a[0]+8,64,64)
+            masks=(0xf800,0x7e0,31) if self.bpp==2 else (0xff0000,0xff00,255)
+            self.put(a[0]+72,32,64,0,8*self.bpp,*masks)
+            self.put(a[0]+104,0x840 if self.case=="sysmem" else 0x4040)
+        elif name=="Blt":
+            assert a[3]==0x8000000+(0 if a[1] else 1024)
+            if self.case=="busy" or (self.case=="retry" and self.calls.count("Blt")==1): return BUSY
+            l,t,r,b=rect(a[0])
+            if a[1]:
+                assert a[1]==DEVICE and obj==TARGET and not a[4]
+                sx,sy,ex,ey=rect(a[2])
+                assert (ex-sx,ey-sy)==(r-l,b-t)
+            else:
+                color,=struct.unpack('<I',self.uc.mem_read(a[4]+80,4))
+            # Verify the generated packet from the actual Blt coordinates.
+            # Read pixels back from the packet model, never from expected colors.
+            e=self.encoder
+            e.put(IN,word(l,t,r,b))
+            idx=int(obj==TARGET)
+            if a[1]: e.put(IN+32,word(sx,sy,ex,ey))
+            n=e.call(e.entry,self.bpp,idx,IN,IN+32 if a[1] else 0,0 if a[1] else color,OUT)
+            assert n==(8 if a[1] else 6)
+            packet=e.get(OUT,n)
+            depth=3 if self.bpp==4 else 1
+            assert packet[0]==((0x54c00006 if a[1] else 0x54000004) |
+                               (0x300000 if self.bpp==4 else 0))
+            assert packet[1]==depth<<24 | (0xcc0000 if a[1] else 0xf00000) | (self.bpp+idx)*64
+            assert packet[4]==0x101000+idx*(self.bpp+2)*4096
+            if a[1]:
+                assert packet[6:]==(self.bpp*64,0x101000)
+                sx,sy=packet[5]&65535,packet[5]>>16
+            else:
+                color=packet[5]
+            l,t,r,b=struct.unpack('<4H',word(*packet[2:4]))
+            for y in range(t,b):
+                for x in range(l,r):
+                    self.buffers[obj][y*64+x]=self.buffers[a[1]][(y+sy-t)*64+x+sx-l] if a[1] else color
+        elif name=="Lock":
+            assert a[0]==a[3]==0 and a[2]==0x4010 and obj==TARGET
+            if self.case=="busylock": return BUSY
+            pitch=64*self.bpp+12
+            self.put(a[1]+4,8,64,64,8 if self.case=='bad_pitch' else pitch)
+            self.put(a[1]+36,PIXELS)
+            buf=self.buffers[obj]
+            if self.case=='bad_pixel': buf[-1]^=1
+            for y in range(64):
+                self.uc.mem_write(PIXELS+y*pitch,struct.pack('<64'+('H' if self.bpp==2 else 'I'),
+                                                             *buf[64*y:64*y+64]))
+        elif name=="Unlock":
+            assert a==(0,)
+            if self.case=="unlock": return 0x80004005
+        else: raise AssertionError(name)
+        return 0
+
+cases={'pass':0,'rgb565':0,'xp_sp2':0,'retry':0,'ivy':2,'wow64':2,'xp_sp1':2,
+       'busy':1,'busylock':1,'no_fill':1,'alloc':1,'sysmem':1,'bad_pitch':1,
+       'bad_pixel':1,'unlock':1,'no_hal':3,'no_dll':3}
+with pefile.PE(str(BIN/'j19dd7.exe')) as pe:
+    for case,status in cases.items():
+        mock=DDTest(pe,case)
+        mock.uc.emu_start(mock.entry,0,timeout=5000000,count=2000000)
+        log=mock.report.decode('ascii')
+        assert mock.exit_code==status and not mock.live,(case,mock.exit_code,log)
+        assert 'GPU execution=UNVERIFIED' in log and 'PRIVATE' not in log
+        if status==0: assert 'dd7_readback=PASS' in log
+        if case=='bad_pixel': assert 'mismatches=1' in log
+        if case in ('bad_pitch','bad_pixel','unlock'): assert mock.calls.count('Unlock')==1
+        if case in ('busy','busylock'): assert mock.calls.count('Sleep')==100
+print('PASS: J19DD7 x86, %d mocked hardware-only API scenarios, no GPU'%len(cases))

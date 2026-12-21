@@ -4,7 +4,17 @@ typedef j19_u32 U;
 typedef unsigned char B;
 
 /* Numeric D3DDP2OP_* constants from Microsoft's WDK. */
-enum { RS = 8, TRI = 18, TSS = 25, STREAM_UM = 50, DRAW = 52, DRAW2 = 59 };
+enum {
+    INDEXED = 3, RS = 8, TRI = 18, TSS = 25, INDEXED2 = 26,
+    VIEWPORT = 28, CLEAR = 42, STREAM_UM = 50, DRAW = 52, DRAW2 = 59
+};
+enum { TARGET = 1, COMPUTERECTS = 8 };
+#define SIGN 0x80000000u
+
+typedef struct sink {
+    void *out; /* null during validation */
+    U events, capacity, used;
+} sink;
 
 static U word(const B *p)
 {
@@ -16,9 +26,46 @@ static U dword(const B *p)
     return word(p) | (word(p + 2) << 16);
 }
 
-static int state_change(j19_dp2_state *s, U op, const B *p)
+/* Do not depend on implicit CRT routines in the freestanding x86 build. */
+static void zero_bytes(void *dest, U n)
+{
+    B *p = (B *)dest;
+    U i;
+    for (i = 0; i < n; ++i) p[i] = 0;
+}
+
+static void copy_bytes(void *dest, const void *src, U n)
+{
+    B *p = (B *)dest;
+    const B *s = (const B *)src;
+    U i;
+    for (i = 0; i < n; ++i) p[i] = s[i];
+}
+
+int j19_dp2_init(j19_dp2_context *ctx, U width, U height)
+{
+    if (!ctx || !width || !height || ((width | height) & SIGN))
+        return J19_DP2_ARGUMENT;
+    zero_bytes(ctx, sizeof *ctx);
+    ctx->width = ctx->viewport.right = width;
+    ctx->height = ctx->viewport.bottom = height;
+    return J19_DP2_OK;
+}
+
+static int valid_context(const j19_dp2_context *ctx)
+{
+    const j19_dp2_rect *r = &ctx->viewport;
+    return !((ctx->width | ctx->height) & SIGN) &&
+        r->left < r->right && r->top < r->bottom &&
+        r->right <= ctx->width && r->bottom <= ctx->height &&
+        (!ctx->stream_stride || ctx->stream_stride == 16 || ctx->stream_stride == 20);
+}
+
+static int state_change(j19_dp2_context *ctx, U extended, U op, const B *p)
 {
     U key = dword(p), value = dword(p + 4);
+    j19_dp2_state *s = &ctx->state;
+    j19_dp2_extra *e = &ctx->extra;
     if (op == TSS) {
         if (word(p) != 0) return J19_DP2_UNSUPPORTED;
         key = word(p + 2);
@@ -37,20 +84,123 @@ static int state_change(j19_dp2_state *s, U op, const B *p)
         if (value > 1) return J19_DP2_BAD_STATE;
         s->lighting = value;
         s->known |= J19_HAS_LIGHTING;
+    } else if (!extended) {
+        /* The original interface cannot express additional state. */
+        return J19_DP2_UNSUPPORTED;
+    } else if (key == 8) {
+        if (value < 1 || value > 3) return J19_DP2_BAD_STATE;
+        e->fillmode = value;
+        e->known |= J19_HAS_FILLMODE;
+    } else if (key == 9) {
+        if (value < 1 || value > 2) return J19_DP2_BAD_STATE;
+        e->shademode = value;
+        e->known |= J19_HAS_SHADEMODE;
+    } else if (key == 14) {
+        if (value > 1) return J19_DP2_BAD_STATE;
+        e->zwriteenable = value;
+        e->known |= J19_HAS_ZWRITEENABLE;
+    } else if (key == 23) {
+        if (value < 1 || value > 8) return J19_DP2_BAD_STATE;
+        e->zfunc = value;
+        e->known |= J19_HAS_ZFUNC;
+    } else if (key == 27) {
+        if (value > 1) return J19_DP2_BAD_STATE;
+        e->alphablendenable = value;
+        e->known |= J19_HAS_ALPHABLENDENABLE;
+    } else if (key == 168) {
+        if (value > 15) return J19_DP2_BAD_STATE;
+        e->colorwriteenable = value;
+        e->known |= J19_HAS_COLORWRITEENABLE;
     } else return J19_DP2_UNSUPPORTED;
     return J19_DP2_OK;
 }
 
-static void unpack(j19_dp2_triangle *t, const B *v, U stride, U pos, U start,
-                   const j19_dp2_state *s)
+static int viewport(j19_dp2_context *ctx, const B *p)
+{
+    U x = dword(p), y = dword(p + 4);
+    U w = dword(p + 8), h = dword(p + 12);
+    if (!w || !h || x > ctx->width || y > ctx->height ||
+        w > ctx->width - x || h > ctx->height - y) return J19_DP2_BAD_STATE;
+    ctx->viewport.left = x;
+    ctx->viewport.top = y;
+    ctx->viewport.right = x + w;
+    ctx->viewport.bottom = y + h;
+    return J19_DP2_OK;
+}
+
+/* RECT fields are signed LONGs. Biasing their sign bit gives unsigned order
+ * without implementation-defined casts. No signed-coordinate arithmetic. */
+static int clear_rects(sink *dst, const j19_dp2_context *ctx, U pos,
+                       const B *p, U count)
+{
+    U flags = dword(p), color = dword(p + 4), i;
+    const j19_dp2_rect *vp = &ctx->viewport;
+    if (flags != TARGET && flags != (TARGET | COMPUTERECTS))
+        return J19_DP2_UNSUPPORTED;
+    if (!count && !(flags & COMPUTERECTS)) return J19_DP2_BAD_COUNT;
+    p += 16; /* dwFillDepth and dwFillStencil unused for TARGET. */
+    for (i = 0; i < (count ? count : 1); ++i) {
+        j19_dp2_rect r = *vp;
+        if (count) {
+            U l = dword(p), t = dword(p + 4), x = dword(p + 8), y = dword(p + 12);
+            p += 16;
+            if ((l ^ SIGN) >= (x ^ SIGN) || (t ^ SIGN) >= (y ^ SIGN))
+                return J19_DP2_BAD_STATE;
+            if (flags & COMPUTERECTS) {
+                if ((x | y) & SIGN) continue;
+                r.left = (l & SIGN) || l < vp->left ? vp->left : l;
+                r.top = (t & SIGN) || t < vp->top ? vp->top : t;
+                r.right = x > vp->right ? vp->right : x;
+                r.bottom = y > vp->bottom ? vp->bottom : y;
+                if (r.left >= r.right || r.top >= r.bottom) continue;
+            } else {
+                if (((l | t | x | y) & SIGN) || x > ctx->width || y > ctx->height)
+                    return J19_DP2_BAD_STATE;
+                r.left = l;
+                r.top = t;
+                r.right = x;
+                r.bottom = y;
+            }
+        }
+        if (dst->used == dst->capacity) return J19_DP2_CAPACITY;
+        if (dst->out) {
+            j19_dp2_event *event = (j19_dp2_event *)dst->out + dst->used;
+            zero_bytes(event, sizeof *event);
+            event->kind = J19_DP2_CLEAR;
+            event->command_offset = pos;
+            event->data.clear.argb = color;
+            event->data.clear.rect = r;
+        }
+        ++dst->used;
+    }
+    return J19_DP2_OK;
+}
+
+/* Called only after all three vertex spans and capacity have been checked. */
+static void unpack(sink *dst, const B *v, U stride, U pos, const U start[3],
+                   U edges, const j19_dp2_context *ctx)
 {
     U i;
+    j19_dp2_triangle *t;
+    if (dst->events) {
+        j19_dp2_event *event = (j19_dp2_event *)dst->out + dst->used;
+        j19_dp2_draw *draw = &event->data.draw;
+        event->kind = J19_DP2_DRAW;
+        event->command_offset = pos;
+        copy_bytes(&draw->extra, &ctx->extra, sizeof draw->extra);
+        draw->viewport = ctx->viewport;
+        draw->edge_flags = edges;
+        for (i = 0; i < 3; ++i) draw->vertex_offsets[i] = start[i];
+        t = &draw->triangle;
+    } else {
+        t = (j19_dp2_triangle *)dst->out + dst->used;
+    }
     t->command_offset = pos;
-    t->vertex_offset = start;
+    t->vertex_offset = start[0];
     t->fvf = stride == 16 ? J19_XYZ_DIFFUSE : J19_XYZRHW_DIFFUSE;
-    t->state = *s;
+    t->state = ctx->state;
     for (i = 0; i < 3; ++i) {
-        const B *p = v + start + i * stride;
+        const B *p = v + start[i];
         t->v[i].x = dword(p);
         t->v[i].y = dword(p + 4);
         t->v[i].z = dword(p + 8);
@@ -60,24 +210,40 @@ static void unpack(j19_dp2_triangle *t, const B *v, U stride, U pos, U start,
 }
 
 static int walk(const B *c, U n, const B *v, U bytes, U stride,
-                j19_dp2_triangle *out, U cap, U *written, U *offset)
+                j19_dp2_context *ctx, sink *dst, U *offset)
 {
-    U at = 0, total = 0, stream = 0;
-    j19_dp2_state state = {0, 0, 0, 0};
+    U at = 0;
+    dst->used = 0;
     while (at < n) {
         U op, count, i, records;
+        int rc;
         *offset = at;
         if (n - at < 4) return J19_DP2_TRUNCATED;
         op = c[at];
         count = word(c + at + 2); /* bReserved is explicitly ignored. */
         at += 4;
-        if (!count) return J19_DP2_BAD_COUNT;
+        if (!count && op != CLEAR) return J19_DP2_BAD_COUNT;
         if (op == RS || op == TSS) {
             if (count > (n - at) / 8) return J19_DP2_TRUNCATED;
             for (i = 0; i < count; ++i, at += 8) {
-                int rc = state_change(&state, op, c + at);
+                rc = state_change(ctx, dst->events, op, c + at);
                 if (rc != J19_DP2_OK) return rc;
             }
+            continue;
+        }
+        if (op == VIEWPORT || op == CLEAR) {
+            if (!dst->events) return J19_DP2_UNSUPPORTED;
+            if (n - at < 16) return J19_DP2_TRUNCATED;
+            if (op == VIEWPORT) {
+                if (count != 1) return J19_DP2_BAD_COUNT;
+                rc = viewport(ctx, c + at);
+            } else {
+                if (count > (n - at - 16) / 16) return J19_DP2_TRUNCATED;
+                rc = clear_rects(dst, ctx, *offset, c + at, count);
+                at += 16 * count;
+            }
+            if (rc != J19_DP2_OK) return rc;
+            at += 16;
             continue;
         }
         if (op == STREAM_UM) {
@@ -85,16 +251,41 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
             if (n - at < 8) return J19_DP2_TRUNCATED;
             if (dword(c + at) || dword(c + at + 4) != stride)
                 return J19_DP2_STREAM;
-            stream = 1;
+            ctx->stream_stride = stride;
             at += 8;
+            continue;
+        }
+        if (op == INDEXED || op == INDEXED2) {
+            U base = 0, step = 8;
+            if (op == INDEXED2) {
+                if (n - at < 2) return J19_DP2_TRUNCATED;
+                base = word(c + at);
+                at += 2;
+                step = 6;
+            }
+            if (count > (n - at) / step) return J19_DP2_TRUNCATED;
+            if (count > dst->capacity - dst->used) return J19_DP2_CAPACITY;
+            for (i = 0; i < count; ++i, at += step) {
+                U j, start[3];
+                U edges = step == 8 ? word(c + at + 6) : J19_EDGE_ALL;
+                if (edges & ~J19_EDGE_ALL) return J19_DP2_BAD_STATE;
+                for (j = 0; j < 3; ++j) {
+                    /* Add two WORDs as 32-bit indices before scaling. */
+                    U index = base + word(c + at + 2 * j);
+                    if (index >= bytes / stride) return J19_DP2_VERTEX_RANGE;
+                    start[j] = index * stride;
+                }
+                if (dst->out) unpack(dst, v, stride, *offset, start, edges, ctx);
+                ++dst->used;
+            }
             continue;
         }
         if (op == TRI) {
             if (n - at < 2) return J19_DP2_TRUNCATED;
-            records = 1; /* One WORD start index for the entire list. */
+            records = 1;
         } else if (op == DRAW || op == DRAW2) {
             if (count > (n - at) / 12) return J19_DP2_TRUNCATED;
-            if (!stream || (op == DRAW2 && stride != 20))
+            if (ctx->stream_stride != stride || (op == DRAW2 && stride != 20))
                 return J19_DP2_STREAM;
             records = count;
         } else return J19_DP2_UNSUPPORTED;
@@ -111,23 +302,65 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
                 if (!tris) return J19_DP2_BAD_COUNT;
                 at += 12;
             }
-            /* DRAW2 uses a byte offset. TRI and DRAW use vertex indices. */
             if (op != DRAW2) {
                 if (start > bytes / stride) return J19_DP2_VERTEX_RANGE;
                 start *= stride;
             }
             if (start > bytes || tris > (bytes - start) / (3 * stride))
                 return J19_DP2_VERTEX_RANGE;
-            if (tris > cap - total) return J19_DP2_CAPACITY;
-            if (out) {
-                for (j = 0; j < tris; ++j)
-                    unpack(out + total + j, v, stride, *offset, start + j * 3 * stride, &state);
+            if (tris > dst->capacity - dst->used) return J19_DP2_CAPACITY;
+            if (!dst->out) {
+                dst->used += tris;
+                continue;
             }
-            total += tris;
+            for (j = 0; j < tris; ++j, start += 3 * stride) {
+                U offsets[3];
+                offsets[0] = start;
+                offsets[1] = start + stride;
+                offsets[2] = start + 2 * stride;
+                unpack(dst, v, stride, *offset, offsets, J19_EDGE_ALL, ctx);
+                ++dst->used;
+            }
         }
     }
     *offset = at;
-    *written = total;
+    return J19_DP2_OK;
+}
+
+static int decode(j19_dp2_context *ctx, U events, const B *commands, U command_bytes,
+                  const B *vertices, U vertex_bytes, U fvf, void *out, U capacity,
+                  U *written, U *offset)
+{
+    U stride, unit = events ? sizeof(j19_dp2_event) : sizeof(j19_dp2_triangle);
+    int rc;
+    j19_dp2_context scratch;
+    sink dst;
+    if (!written || !offset || written == offset) return J19_DP2_ARGUMENT;
+    *written = *offset = 0;
+    if (!ctx || !valid_context(ctx) ||
+        (!commands && command_bytes) || (!vertices && vertex_bytes) ||
+        (!out && capacity) || capacity > UINT_MAX / unit)
+        return J19_DP2_ARGUMENT;
+    if (fvf == J19_XYZ_DIFFUSE) stride = 16;
+    else if (fvf == J19_XYZRHW_DIFFUSE) stride = 20;
+    else return J19_DP2_UNSUPPORTED;
+
+    /* Validate up front, replay only immutable snapshots. Both passes start
+     * with exactly the caller's original state. No callbacks are allowed. */
+    dst.capacity = capacity;
+    dst.events = events;
+    dst.out = 0;
+    copy_bytes(&scratch, ctx, sizeof scratch);
+    rc = walk(commands, command_bytes, vertices, vertex_bytes, stride, &scratch, &dst, offset);
+    if (rc != J19_DP2_OK) return rc;
+    if (dst.used) {
+        dst.out = out;
+        copy_bytes(&scratch, ctx, sizeof scratch);
+        rc = walk(commands, command_bytes, vertices, vertex_bytes, stride, &scratch, &dst, offset);
+        if (rc != J19_DP2_OK) return rc;
+    }
+    if (events) copy_bytes(ctx, &scratch, sizeof scratch);
+    *written = dst.used;
     return J19_DP2_OK;
 }
 
@@ -135,21 +368,16 @@ int j19_dp2_decode(const B *commands, U command_bytes, const B *vertices,
                    U vertex_bytes, U fvf, j19_dp2_triangle *out, U capacity,
                    U *written, U *offset)
 {
-    U stride, ignored;
-    int rc;
-    if (!written || !offset || written == offset) return J19_DP2_ARGUMENT;
-    *written = *offset = 0;
-    if ((!commands && command_bytes) || (!vertices && vertex_bytes) ||
-        (!out && capacity) || capacity > UINT_MAX / sizeof(*out))
-        return J19_DP2_ARGUMENT;
-    if (fvf == J19_XYZ_DIFFUSE) stride = 16;
-    else if (fvf == J19_XYZRHW_DIFFUSE) stride = 20;
-    else return J19_DP2_UNSUPPORTED;
+    j19_dp2_context fresh;
+    j19_dp2_init(&fresh, 1, 1); /* Legacy API rejects VIEWPORT and CLEAR. */
+    return decode(&fresh, 0, commands, command_bytes, vertices, vertex_bytes,
+                  fvf, out, capacity, written, offset);
+}
 
-    /* Validate the complete immutable stream before publishing any triangle. */
-    rc = walk(commands, command_bytes, vertices, vertex_bytes, stride,
-              0, capacity, &ignored, offset);
-    if (rc != J19_DP2_OK) return rc;
-    return walk(commands, command_bytes, vertices, vertex_bytes, stride,
-                out, capacity, written, offset);
+int j19_dp2_decode_events(j19_dp2_context *ctx, const B *commands, U command_bytes,
+                          const B *vertices, U vertex_bytes, U fvf,
+                          j19_dp2_event *out, U capacity, U *written, U *offset)
+{
+    return decode(ctx, 1, commands, command_bytes, vertices, vertex_bytes,
+                  fvf, out, capacity, written, offset);
 }

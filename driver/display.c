@@ -10,6 +10,7 @@ typedef struct {
     HDEV dev;
     HPALETTE pal;
     HSURF screen;
+    BOOL active;
     VIDEO_MEMORY map;
     VIDEO_MODE_INFORMATION mode;
 } Screen;
@@ -52,8 +53,8 @@ ULONG APIENTRY DrvGetModes(HANDLE port, ULONG bytes, DEVMODEW *out) {
             DEVMODEW *o=&out[i];
             zero(o,sizeof *o);
             copy_bytes(o->dmDeviceName,L"j19disp",sizeof L"j19disp");
-            o->dmSpecVersion=DM_SPECVERSION; o->dmDriverVersion=0x0100;
-            o->dmSize=sizeof *o; o->dmBitsPerPel=32;
+            o->dmSpecVersion=DM_SPECVERSION; o->dmDriverVersion=0x0200;
+            o->dmSize=sizeof *o; o->dmBitsPerPel=list[i].BitsPerPlane;
             o->dmPelsWidth=list[i].VisScreenWidth; o->dmPelsHeight=list[i].VisScreenHeight;
             o->dmDisplayFrequency=list[i].Frequency;
             o->dmFields=DM_BITSPERPEL|DM_PELSWIDTH|DM_PELSHEIGHT|DM_DISPLAYFLAGS|DM_DISPLAYFREQUENCY;
@@ -63,19 +64,18 @@ ULONG APIENTRY DrvGetModes(HANDLE port, ULONG bytes, DEVMODEW *out) {
     return count*sizeof *out;
 }
 static BOOL select_mode(Screen *s, const DEVMODEW *dm) {
-    ULONG i, n, picked, fallback=0;
+    ULONG i, n, picked, best=0;
     PVIDEO_MODE_INFORMATION list=modes(s->port,&n);
     if (!list) return FALSE;
     picked=n;
     for (i=0; i<n; ++i) {
-        ULONG w=list[i].VisScreenWidth, h=list[i].VisScreenHeight;
-        if (w==800 && h==600) fallback=i;
-        if (dm && dm->dmPelsWidth==w && dm->dmPelsHeight==h &&
-            (!dm->dmBitsPerPel || dm->dmBitsPerPel==32) && dm->dmDisplayFrequency<=1) {
-            picked=i; break;
-        }
+        ULONG w=list[i].VisScreenWidth, h=list[i].VisScreenHeight, bpp=list[i].BitsPerPlane;
+        ULONG score=(w==800 && h==600 ? 2 : 0) + (bpp==32);
+        if (dm && ((dm->dmPelsWidth || dm->dmPelsHeight) &&
+                   (dm->dmPelsWidth!=w || dm->dmPelsHeight!=h))) continue;
+        if (dm && ((dm->dmBitsPerPel && dm->dmBitsPerPel!=bpp) || dm->dmDisplayFrequency>1)) continue;
+        if (picked==n || score>best) { picked=i; best=score; }
     }
-    if (!dm || (!dm->dmPelsWidth && !dm->dmPelsHeight && !dm->dmBitsPerPel)) picked=fallback;
     if (picked<n) copy_bytes(&s->mode,&list[picked],sizeof s->mode);
     EngFreeMem(list);
     return picked<n;
@@ -101,15 +101,16 @@ DHPDEV APIENTRY DrvEnablePDEV(DEVMODEW *dm, LPWSTR log, ULONG patterns, HSURF *b
     g.ulHorzRes=g.ulPanningHorzRes=s->mode.VisScreenWidth;
     g.ulVertRes=g.ulPanningVertRes=s->mode.VisScreenHeight;
     g.ulHorzSize=s->mode.XMillimeter; g.ulVertSize=s->mode.YMillimeter;
-    g.cBitsPixel=32; g.cPlanes=1; g.ulNumColors=(ULONG)-1;
+    g.cBitsPixel=s->mode.BitsPerPlane; g.cPlanes=1; g.ulNumColors=(ULONG)-1;
     g.ulLogPixelsX=g.ulLogPixelsY=g.ulDevicePelsDPI=dpi;
-    g.flTextCaps=TC_RA_ABLE; g.ulDACRed=g.ulDACGreen=g.ulDACBlue=8;
+    g.flTextCaps=TC_RA_ABLE; g.ulDACRed=s->mode.NumberRedBits;
+    g.ulDACGreen=s->mode.NumberGreenBits; g.ulDACBlue=s->mode.NumberBlueBits;
     g.ulAspectX=g.ulAspectY=36; g.ulAspectXY=51;
     g.xStyleStep=g.yStyleStep=1; g.denStyleStep=3;
     g.ulPrimaryOrder=PRIMARY_ORDER_CBA; g.ulHTPatternSize=HT_PATSIZE_4x4_M;
-    g.ulHTOutputFormat=HT_FORMAT_32BPP; g.flHTFlags=HT_FLAG_ADDITIVE_PRIMS;
+    g.ulHTOutputFormat=g.cBitsPixel==16 ? HT_FORMAT_16BPP : HT_FORMAT_32BPP; g.flHTFlags=HT_FLAG_ADDITIVE_PRIMS;
     g.ulVRefresh=s->mode.Frequency; g.ulBltAlignment=1;
-    di.iDitherFormat=BMF_32BPP; di.hpalDefault=s->pal;
+    di.iDitherFormat=g.cBitsPixel==16 ? BMF_16BPP : BMF_32BPP; di.hpalDefault=s->pal;
     di.flGraphicsCaps=GCAPS_OPAQUERECT|GCAPS_ALTERNATEFILL|GCAPS_WINDINGFILL;
     copy_bytes(caps,&g,cbCaps<sizeof g ? cbCaps : sizeof g);
     copy_bytes(info,&di,cbInfo<sizeof di ? cbInfo : sizeof di);
@@ -120,11 +121,16 @@ BOOL APIENTRY DrvAssertMode(DHPDEV handle, BOOL on) {
     Screen *s=(Screen*)handle;
     VIDEO_MODE v;
     v.RequestedMode=s->mode.ModeIndex|VIDEO_MODE_MAP_MEM_LINEAR;
-    if (on) return request(s->port,IOCTL_VIDEO_SET_CURRENT_MODE,&v,sizeof v,NULL,0);
+    s->active=FALSE;
+    if (on) {
+        s->active=request(s->port,IOCTL_VIDEO_SET_CURRENT_MODE,&v,sizeof v,NULL,0);
+        return s->active;
+    }
     return request(s->port,IOCTL_VIDEO_RESET_DEVICE,NULL,0,NULL,0);
 }
 VOID APIENTRY DrvDisableSurface(DHPDEV handle) {
     Screen *s=(Screen*)handle;
+    s->active=FALSE;
     if (s->screen) { EngDeleteSurface(s->screen); s->screen=NULL; }
     if (s->map.RequestedVirtualAddress &&
         request(s->port,IOCTL_VIDEO_UNMAP_VIDEO_MEMORY,&s->map,sizeof s->map,NULL,0))
@@ -139,10 +145,11 @@ HSURF APIENTRY DrvEnableSurface(DHPDEV handle) {
         goto fail;
     s->map.RequestedVirtualAddress=mem.VideoRamBase;
     size.cx=s->mode.VisScreenWidth; size.cy=s->mode.VisScreenHeight;
-    if (!mem.FrameBufferBase || mem.FrameBufferLength<s->mode.ScreenStride*s->mode.VisScreenHeight)
+    if (!mem.FrameBufferBase || mem.FrameBufferBase!=mem.VideoRamBase || mem.FrameBufferLength<s->mode.ScreenStride*s->mode.VisScreenHeight)
         goto fail;
-    s->screen=(HSURF)EngCreateBitmap(size,s->mode.ScreenStride,BMF_32BPP,BMF_TOPDOWN,mem.FrameBufferBase);
-    if (s->screen && EngAssociateSurface(s->screen,s->dev,0)) return s->screen;
+    s->screen=(HSURF)EngCreateBitmap(size,s->mode.ScreenStride,
+        s->mode.BitsPerPlane==16 ? BMF_16BPP : BMF_32BPP,BMF_TOPDOWN,mem.FrameBufferBase);
+    if (s->screen && EngAssociateSurface(s->screen,s->dev,HOOK_BITBLT|HOOK_COPYBITS)) return s->screen;
 fail:
     DrvDisableSurface(handle);
     DrvAssertMode(handle,FALSE);
@@ -154,12 +161,13 @@ VOID APIENTRY DrvDisablePDEV(DHPDEV handle) {
     EngDeletePalette(s->pal);
     EngFreeMem(s);
 }
+#include "blit.h"
 VOID APIENTRY DrvDisableDriver(VOID) {}
 #define ENTRY(name) {INDEX_##name,(PFN)name}
 static DRVFN table[]={
     ENTRY(DrvEnablePDEV), ENTRY(DrvCompletePDEV), ENTRY(DrvDisablePDEV),
     ENTRY(DrvEnableSurface), ENTRY(DrvDisableSurface), ENTRY(DrvAssertMode),
-    ENTRY(DrvDisableDriver), ENTRY(DrvGetModes)
+    ENTRY(DrvDisableDriver), ENTRY(DrvGetModes), ENTRY(DrvBitBlt), ENTRY(DrvCopyBits)
 };
 BOOL APIENTRY DrvEnableDriver(ULONG engine, ULONG bytes, DRVENABLEDATA *d) {
     if (engine<DDI_DRIVER_VERSION_NT5 || !d || bytes<sizeof *d) return FALSE;

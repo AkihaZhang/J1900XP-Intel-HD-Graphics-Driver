@@ -22,7 +22,7 @@ _Static_assert(sizeof(VIDEO_MODE_INFORMATION)==80, "XP video mode ABI");
 #define MONITOR_ID 1
 typedef struct {
     ULONG base, bytes, pitch, w, h;
-    USHORT id;
+    USHORT id, bpp;
 } Mode;
 typedef struct {
     PUCHAR mmio;
@@ -76,24 +76,28 @@ static BOOLEAN query_block(Session *s, USHORT ax, USHORT cx, UCHAR *b, ULONG n) 
 }
 
 /* VBE 2.0 / 3.0 ModeInfoBlock. The BAR aperture is not a VRAM size.
- * Only accept opaque 8:8:8 BGR little-endian, packed linear surfaces. */
+ * Accept only packed linear RGB565 or XRGB8888 with explicit masks. */
 static VOID add_mode(Adapter *a, USHORT id, const UCHAR *b, USHORT version, ULONG total) {
-    ULONG i, w = le16(b+18), h = le16(b+20), addr = le32(b+40);
+    ULONG i, bpp = b[25], w = le16(b+18), h = le16(b+20), addr = le32(b+40);
     BOOLEAN v3 = version >= 0x300 && le16(b+50) != 0;
     ULONG pitch = le16(b + (v3 ? 50 : 16)), bytes;
     const UCHAR *rgb = b + (v3 ? 54 : 31);
     Mode *m;
-    if ((le16(b) & 0x99) != 0x99 || b[24]!=1 || b[25]!=32 || b[27]!=6 ||
-        rgb[0]!=8 || rgb[1]!=16 || rgb[2]!=8 || rgb[3]!=8 || rgb[4]!=8 || rgb[5]!=0 ||
-        w<640 || h<480 || w>2560 || h>1600 || pitch<w*4 || pitch>16384 || (pitch&63) ||
+    if (bpp==16) {
+        if (rgb[0]!=5 || rgb[1]!=11 || rgb[2]!=6 || rgb[3]!=5 || rgb[4]!=5 || rgb[5]) return;
+    } else if (bpp==32) {
+        if (rgb[0]!=8 || rgb[1]!=16 || rgb[2]!=8 || rgb[3]!=8 || rgb[4]!=8 || rgb[5]) return;
+    } else return;
+    if ((le16(b) & 0x99) != 0x99 || b[24]!=1 || b[27]!=6 ||
+        w<640 || h<480 || w>2560 || h>1600 || pitch<w*(bpp/8) || pitch>16384 || (pitch&63) ||
         addr<a->aperture || (addr&4095)) return;
     bytes = pitch*h;
     if (bytes>total || bytes>a->capacity || addr-a->aperture>a->capacity-bytes) return;
     for (i=0; i<a->count; ++i)
-        if (a->mode[i].w==w && a->mode[i].h==h) return;
+        if (a->mode[i].w==w && a->mode[i].h==h && a->mode[i].bpp==bpp) return;
     if (a->count >= MAX_MODES) return;
     m = &a->mode[a->count++];
-    m->w=w; m->h=h; m->pitch=pitch; m->bytes=bytes; m->base=addr; m->id=id;
+    m->w=w; m->h=h; m->pitch=pitch; m->bytes=bytes; m->base=addr; m->id=id; m->bpp=(USHORT)bpp;
 }
 static BOOLEAN enumerate(Adapter *a) {
     Session s;
@@ -140,7 +144,7 @@ static BOOLEAN matching_plane(Adapter *a, const Mode *m) {
         ctl = reg32(mm, 0x70008+delta);
         if (ctl==0xffffffffu || (ctl&0xc0000000u)!=0xc0000000u) continue;
         ctl = reg32(mm, 0x70180+delta);
-        if (!(ctl & 0x80000000u) || (ctl & 0x8400u) || ((ctl>>26)&15)!=6) continue;
+        if (!(ctl & 0x80000000u) || (ctl & 0x8400u) || ((ctl>>26)&15)!=(m->bpp==16 ? 5u : 6u)) continue;
         src = reg32(mm, 0x6001c+delta);
         stride = reg32(mm, 0x70188+delta);
         surf = reg32(mm, 0x7019c+delta) & 0xfffff000u;
@@ -196,11 +200,16 @@ static VOID describe(Adapter *a, ULONG i, PVIDEO_MODE_INFORMATION o) {
     o->Length=sizeof *o; o->ModeIndex=i;
     o->VisScreenWidth=o->VideoMemoryBitmapWidth=m->w;
     o->VisScreenHeight=o->VideoMemoryBitmapHeight=m->h;
-    o->ScreenStride=m->pitch; o->NumberOfPlanes=1; o->BitsPerPlane=32;
+    o->ScreenStride=m->pitch; o->NumberOfPlanes=1; o->BitsPerPlane=m->bpp;
     o->Frequency=1; /* Firmware default, refresh not programmable */
     o->XMillimeter=m->w*254/960; o->YMillimeter=m->h*254/960;
-    o->NumberRedBits=o->NumberGreenBits=o->NumberBlueBits=8;
-    o->RedMask=0xff0000; o->GreenMask=0xff00; o->BlueMask=0xff;
+    if (m->bpp==16) {
+        o->NumberRedBits=o->NumberBlueBits=5; o->NumberGreenBits=6;
+        o->RedMask=0xf800; o->GreenMask=0x07e0; o->BlueMask=0x001f;
+    } else {
+        o->NumberRedBits=o->NumberGreenBits=o->NumberBlueBits=8;
+        o->RedMask=0xff0000; o->GreenMask=0xff00; o->BlueMask=0xff;
+    }
     o->AttributeFlags=VIDEO_MODE_LINEAR|VIDEO_MODE_COLOR|VIDEO_MODE_GRAPHICS|VIDEO_MODE_NO_OFF_SCREEN;
 }
 static VP_STATUS dispatch(Adapter *a, PVIDEO_REQUEST_PACKET p) {

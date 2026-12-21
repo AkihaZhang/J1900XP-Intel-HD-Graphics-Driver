@@ -14,7 +14,7 @@
 
 static int surface_ok(const j19_blt_surface *fb)
 {
-    if (!fb || fb->format != J19_BLT_LINEAR_XRGB8888)
+    if (!fb || (fb->format != J19_BLT_LINEAR_XRGB8888 && fb->format != J19_BLT_LINEAR_RGB565))
         return 0;
 
     /* Keep the entire allocation in a bounded GPU address space. Require a
@@ -25,11 +25,10 @@ static int surface_ok(const j19_blt_surface *fb)
         fb->mapped_bytes > fb->gtt_bytes - fb->gpu_base)
         return 0;
 
-    /* Positive signed pitch, in bytes for untiled surfaces. A shared base
-     * and 64-byte strides are required here even for non-overlapping copies. */
+    /* Positive signed pitch, in bytes for untiled surfaces. Require 64-byte strides. */
     if (!fb->width || !fb->height || fb->height > MAX_POSITIVE_I16 ||
         fb->pitch_bytes > MAX_POSITIVE_I16 || (fb->pitch_bytes & 63u) ||
-        fb->width > fb->pitch_bytes / 4u)
+        fb->width > fb->pitch_bytes / (fb->format == J19_BLT_LINEAR_RGB565 ? 2u : 4u))
         return 0;
     /* Both factors are <= 32767. The unsigned product cannot overflow. */
     return fb->pitch_bytes * fb->height <= fb->mapped_bytes;
@@ -63,30 +62,51 @@ j19_blt_u32 j19_blt_fill(const j19_blt_surface *fb, j19_blt_rect dst,
         !fits(fb, dst.x, dst.y, dst.width, dst.height))
         return 0;
 
-    out[0] = CLIENT_2D | XY_COLOR_BLT | WRITE_ALPHA_RGB |
+    if (fb->format == J19_BLT_LINEAR_RGB565 && pixel > 65535u) return 0;
+    out[0] = CLIENT_2D | XY_COLOR_BLT |
+             (fb->format == J19_BLT_LINEAR_RGB565 ? 0u : WRITE_ALPHA_RGB) |
              (J19_BLT_FILL_DWORDS - 2u);
-    out[1] = DEPTH_32 | ROP_PATCOPY | fb->pitch_bytes;
+    out[1] = (fb->format == J19_BLT_LINEAR_RGB565 ? 1u << 24 : DEPTH_32) |
+             ROP_PATCOPY | fb->pitch_bytes;
     put_destination(fb, dst, out);
     out[5] = pixel;
     return J19_BLT_FILL_DWORDS;
+}
+
+static j19_blt_u32 copy_packet(const j19_blt_surface *fb, j19_blt_rect dst,
+                                const j19_blt_surface *src, j19_blt_u32 sx,
+                                j19_blt_u32 sy, j19_blt_u32 *out, j19_blt_u32 cap)
+{
+    if (!out || cap < J19_BLT_COPY_DWORDS || !surface_ok(fb) || !surface_ok(src) ||
+        fb->format != src->format || fb->gtt_bytes != src->gtt_bytes ||
+        !fits(fb,dst.x,dst.y,dst.width,dst.height) ||
+        !fits(src,sx,sy,dst.width,dst.height)) return 0;
+    if (fb != src && fb->gpu_base < src->gpu_base + src->mapped_bytes &&
+        src->gpu_base < fb->gpu_base + fb->mapped_bytes) return 0;
+    out[0] = CLIENT_2D | XY_SRC_COPY_BLT |
+             (fb->format == J19_BLT_LINEAR_RGB565 ? 0u : WRITE_ALPHA_RGB) |
+             (J19_BLT_COPY_DWORDS - 2u);
+    out[1] = (fb->format == J19_BLT_LINEAR_RGB565 ? 1u << 24 : DEPTH_32) |
+             ROP_SRCCOPY | fb->pitch_bytes;
+    put_destination(fb,dst,out);
+    out[5] = xy(sx,sy);
+    out[6] = src->pitch_bytes;
+    out[7] = src->gpu_base;
+    return J19_BLT_COPY_DWORDS;
 }
 
 j19_blt_u32 j19_blt_copy(const j19_blt_surface *fb, j19_blt_rect dst,
                          j19_blt_u32 sx, j19_blt_u32 sy, j19_blt_u32 *out,
                          j19_blt_u32 capacity_dwords)
 {
-    if (!out || capacity_dwords < J19_BLT_COPY_DWORDS || !surface_ok(fb) ||
-        !fits(fb, dst.x, dst.y, dst.width, dst.height) ||
-        !fits(fb, sx, sy, dst.width, dst.height))
-        return 0;
+    return copy_packet(fb,dst,fb,sx,sy,out,capacity_dwords);
+}
 
-    out[0] = CLIENT_2D | XY_SRC_COPY_BLT | WRITE_ALPHA_RGB |
-             (J19_BLT_COPY_DWORDS - 2u);
-    out[1] = DEPTH_32 | ROP_SRCCOPY | fb->pitch_bytes;
-    put_destination(fb, dst, out);
-    /* Identical base + stride: hardware derives the X/Y copy directions. */
-    out[5] = xy(sx, sy);
-    out[6] = fb->pitch_bytes;
-    out[7] = fb->gpu_base;
-    return J19_BLT_COPY_DWORDS;
+j19_blt_u32 j19_blt_transfer(const j19_blt_surface *fb, j19_blt_rect dst,
+                             const j19_blt_surface *src, j19_blt_u32 sx,
+                             j19_blt_u32 sy, j19_blt_u32 *out,
+                             j19_blt_u32 capacity_dwords)
+{
+    if (fb==src) return 0;
+    return copy_packet(fb,dst,src,sx,sy,out,capacity_dwords);
 }

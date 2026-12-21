@@ -11,6 +11,7 @@
 
 typedef unsigned int j19_blt_u32;
 #define J19_BLT_LINEAR_XRGB8888 1u
+#define J19_BLT_LINEAR_RGB565 16u
 #define J19_BLT_FILL_DWORDS 6u
 #define J19_BLT_COPY_DWORDS 8u
 
@@ -36,11 +37,16 @@ typedef struct j19_blt_rect {
  * Use only the returned number of words, never reuse a rejected buffer.
  * out is private aligned scratch storage, not a mapping of a GPU ring.
  * The fill value is a packed native pixel, not a Windows COLORREF.
- * Writes all four bytes, including X. Copy permits overlap within this FB. */
+ * Writes all pixel bytes, including X for XRGB8888. Copy permits overlap within this FB. */
 j19_blt_u32 j19_blt_fill(const j19_blt_surface *fb, j19_blt_rect dst,
                          j19_blt_u32 pixel, j19_blt_u32 *out,
                          j19_blt_u32 capacity_dwords);
 j19_blt_u32 j19_blt_copy(const j19_blt_surface *fb, j19_blt_rect dst,
                          j19_blt_u32 sx, j19_blt_u32 sy, j19_blt_u32 *out,
                          j19_blt_u32 capacity_dwords);
+/* Distinct allocations only. Caller must exclude physical aliases. */
+j19_blt_u32 j19_blt_transfer(const j19_blt_surface *fb, j19_blt_rect dst,
+                             const j19_blt_surface *src, j19_blt_u32 sx,
+                             j19_blt_u32 sy, j19_blt_u32 *out,
+                             j19_blt_u32 capacity_dwords);
 #endif

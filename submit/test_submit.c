@@ -1,0 +1,208 @@
+/* Host-only checks. No driver loading or device access. */
+#include "j19_submit.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(x) do { if (!(x)) { \
+    fprintf(stderr, "line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
+#define OK(x) CHECK((x) == J19_Q_OK)
+
+enum { W = 11, H = 7, STRIDE = 16, RING = 0x300000, STATUS = 0x301000 };
+static const j19_blt_surface fb = {0x200000, 8192, 0x40000000, W, H, 64,
+                                   J19_BLT_LINEAR_XRGB8888};
+static const j19_blt_rect all = {0, 0, W, H};
+static j19_word pix[STRIDE*H];
+static j19_queue q;
+
+static void init(void)
+{
+    OK(j19_submit_init(&q, &fb, RING, STATUS, 50));
+    memset(pix, 0x5a, sizeof(pix));
+}
+
+static void validation(void)
+{
+    j19_fence f = {100,100};
+    j19_blt_surface bad = fb;
+    bad.format = 0;
+    init();
+    CHECK(j19_submit_init(&q, NULL, RING, STATUS, 50) == J19_Q_BAD);
+    CHECK(j19_submit_init(NULL, &fb, RING, STATUS, 50) == J19_Q_BAD);
+    CHECK(j19_submit_init(&q, &bad, RING, STATUS, 50) == J19_Q_BAD);
+    CHECK(j19_submit_init(&q, &fb, RING, STATUS, 0) == J19_Q_BAD);
+    CHECK(j19_submit_init(&q, &fb, RING, STATUS, UINT_MAX) == J19_Q_BAD);
+    CHECK(j19_submit_init(&q, &fb, RING+4, STATUS, 50) == J19_Q_BAD);
+    CHECK(j19_submit_init(&q, &fb, RING, STATUS+32, 50) == J19_Q_BAD);
+    CHECK(j19_submit_init(&q, &fb, RING, RING, 50) == J19_Q_BAD);
+    CHECK(j19_submit_init(&q, &fb, 0x20000000, STATUS, 50) == J19_Q_BAD);
+    CHECK(j19_submit_init(&q, &fb, RING, fb.gtt_bytes, 50) == J19_Q_BAD);
+    CHECK(j19_submit_init(&q, &fb, RING, fb.gpu_base+4096, 50) == J19_Q_BAD);
+    CHECK(j19_submit_init(&q, &fb, fb.gpu_base, STATUS, 50) == J19_Q_BAD);
+    CHECK(j19_submit_fill(&q, (j19_blt_rect){0,1,3,UINT_MAX}, 1, 0, &f) == J19_Q_BAD);
+    CHECK(j19_submit_copy(&q, all, 1, 0, 0, &f) == J19_Q_BAD);
+    CHECK(j19_submit_fill(&q, all, 1, 0, NULL) == J19_Q_BAD);
+    CHECK(!q.sent && !q.head && !q.tail && f.seq == 100);
+    CHECK(j19_submit_step(&q, 0, pix, sizeof pix) == J19_Q_IDLE);
+    CHECK(j19_submit_poll(&q, f, 0) == J19_Q_STALE);
+}
+
+static void packets(void)
+{
+    const j19_word golden[] = {
+        0x54300004, 0x03f00040, 0, 0x0007000b, 0x200000, 0xfedcba98,
+        0x13004002, 0x301004, 1, 1,
+        0x54f00006, 0x03cc0040, 0x00010002, 0x00040007, 0x200000,
+        0x00020001, 0x40, 0x200000, 0x13004002, 0x301004, 2, 1
+    };
+    j19_fence first, second;
+    init();
+    OK(j19_submit_fill(&q, all, 0xfedcba98u, 1, &first));
+    OK(j19_submit_copy(&q, (j19_blt_rect){2,1,5,3}, 1, 2, 47, &second));
+    CHECK(q.head == 0 && q.tail == 22 && !memcmp(q.ring, golden, sizeof golden));
+    CHECK(j19_submit_poll(&q, first, 48) == J19_Q_PENDING);
+    CHECK(j19_submit_step(&q, 49, NULL, sizeof pix) == J19_Q_BAD);
+    CHECK(j19_submit_step(&q, 49, pix, sizeof pix - 1) == J19_Q_BAD);
+    CHECK(!q.completed && !q.head && pix[0] == 0x5a5a5a5a);
+    OK(j19_submit_step(&q, 50, pix, sizeof pix));
+    CHECK(q.head == 10 && q.completed == 1 && pix[0] == 0xfedcba98u);
+    OK(j19_submit_poll(&q, first, 98));
+    CHECK(j19_submit_poll(&q, second, 98) == J19_Q_PENDING);
+    OK(j19_submit_step(&q, 99, pix, sizeof pix));
+    OK(j19_submit_poll(&q, second, 5000));
+    CHECK(q.head == q.tail);
+}
+
+static void watchdog(void)
+{
+    j19_fence a, b;
+    init();
+    OK(j19_submit_fill(&q, all, 0, UINT_MAX-20, &a));
+    OK(j19_submit_fill(&q, all, 1, 18, &b));
+    CHECK(j19_submit_poll(&q, a, 28) == J19_Q_PENDING);
+    CHECK(j19_submit_poll(&q, b, 29) == J19_Q_TIMEOUT);
+    CHECK(j19_submit_step(&q, 30, pix, sizeof pix) == J19_Q_TIMEOUT);
+    CHECK(j19_submit_fill(&q, all, 1, 31, &b) == J19_Q_TIMEOUT);
+    CHECK(q.completed == 0 && q.sent == 2 && pix[0] == 0x5a5a5a5a);
+    OK(j19_submit_recover(&q));
+    CHECK(!q.ring[0] && !q.head && !q.tail && !q.fault);
+    OK(j19_submit_fill(&q, all, 42, 32, &b));
+    CHECK(b.seq == a.seq && b.epoch == a.epoch + 1);
+    OK(j19_submit_step(&q, 33, pix, sizeof pix));
+    CHECK(j19_submit_poll(&q, a, 34) == J19_Q_STALE);
+    OK(j19_submit_poll(&q, b, 34));
+    CHECK(pix[0] == 42);
+    q.sent = q.completed = UINT_MAX-1;
+    OK(j19_submit_fill(&q, all, 43, 35, &b));
+    CHECK(j19_submit_fill(&q, all, 44, 36, &a) == J19_Q_LIMIT);
+    OK(j19_submit_step(&q, 37, pix, sizeof pix));
+    OK(j19_submit_poll(&q, b, 38));
+    CHECK(pix[0] == 43 && b.seq == UINT_MAX);
+    q.epoch = UINT_MAX;
+    CHECK(j19_submit_recover(&q) == J19_Q_LIMIT);
+}
+
+static void corrupt(void)
+{
+    j19_fence a;
+    for (unsigned i = 0; i < 17; ++i) {
+        init();
+        OK(j19_submit_copy(&q, all, 0, 0, 1, &a));
+        if (i < 12) q.ring[i] ^= (i == 2 || i == 3) ? 0x8000u : 1u;
+        else if (i == 12) q.head = UINT_MAX;
+        else if (i == 13) q.tail = J19_RING_WORDS;
+        else if (i == 14) q.tail = 10;
+        else if (i == 15) q.completed = 1;
+        else q.head = 1012;
+        CHECK(j19_submit_step(&q, 2, pix, sizeof pix) == J19_Q_CORRUPT);
+        CHECK(j19_submit_poll(&q, a, 3) == J19_Q_CORRUPT);
+        CHECK(pix[0] == 0x5a5a5a5a);
+        OK(j19_submit_recover(&q));
+        CHECK(j19_submit_poll(&q, a, 4) == J19_Q_STALE);
+    }
+}
+
+static void full_and_wrap(void)
+{
+    j19_queue saved;
+    j19_fence f, last;
+    init();
+    for (unsigned i = 1; i <= 100; ++i)
+        OK(j19_submit_fill(&q, all, i, 1, &f));
+    saved = q;
+    CHECK(j19_submit_fill(&q, all, 101, 2, &f) == J19_Q_FULL);
+    CHECK(!memcmp(&saved, &q, sizeof q) && f.seq == 100);
+    for (unsigned i = 1; i <= 3; ++i) {
+        OK(j19_submit_step(&q, 3, pix, sizeof pix));
+        CHECK(pix[0] == i);
+    }
+    OK(j19_submit_fill(&q, all, 101, 4, &f));
+    OK(j19_submit_fill(&q, all, 102, 4, &f));
+    CHECK(q.tail == 1020);
+    for (unsigned i = 1020; i < 1024; ++i) q.ring[i] = UINT_MAX;
+    OK(j19_submit_fill(&q, all, 103, 4, &last));
+    CHECK(q.tail == 10 && q.head == 30);
+    for (unsigned i = 1020; i < 1024; ++i) CHECK(!q.ring[i]);
+    for (unsigned i = 4; i <= 103; ++i) {
+        OK(j19_submit_step(&q, 5, pix, sizeof pix));
+        CHECK(pix[0] == i);
+    }
+    OK(j19_submit_poll(&q, last, 6));
+    CHECK(q.head == 10 && q.head == q.tail);
+    /* 84 copies use exactly 1008 DWORDs. Consuming first leaves enough
+     * space for a subsequent job without changing the protected gap. */
+    init();
+    for (unsigned i = 0; i < 84; ++i)
+        OK(j19_submit_copy(&q, all, 0, 0, 1, &f));
+    CHECK(j19_submit_copy(&q, all, 0, 0, 1, &f) == J19_Q_FULL);
+}
+
+static unsigned random32(void)
+{
+    static unsigned v = 0x6c426a8b;
+    v ^= v << 13;
+    v ^= v >> 17;
+    v ^= v << 5;
+    return v;
+}
+
+/* Exercise mixed, repeated wraps. The independent CPU reference copies from
+ * a snapshot to avoid assuming the model's traversal or overlap algorithm. */
+static void stress(void)
+{
+    j19_word before[STRIDE*H], expected[STRIDE*H], wraps = 0;
+    init();
+    for (unsigned i = 0; i < STRIDE*H; ++i) expected[i] = pix[i] = i;
+    for (unsigned i = 0; i < 20000; ++i) {
+        unsigned w = 1 + random32()%W, h = 1 + random32()%H;
+        unsigned sx = random32()%(W+1-w), sy = random32()%(H+1-h);
+        unsigned dx = random32()%(W+1-w), dy = random32()%(H+1-h);
+        unsigned color = random32(), copy = i%4, tail = q.tail;
+        j19_blt_rect dst = {dx,dy,w,h};
+        j19_fence f;
+        if (copy) OK(j19_submit_copy(&q, dst, sx, sy, i, &f));
+        else OK(j19_submit_fill(&q, dst, color, i, &f));
+        wraps += q.tail < tail;
+        CHECK(!(q.tail & 1u));
+        memcpy(before, expected, sizeof before);
+        for (unsigned y = 0; y < h; ++y)
+            for (unsigned x = 0; x < w; ++x)
+                expected[(dy+y)*STRIDE+dx+x] = copy ? before[(sy+y)*STRIDE+sx+x] : color;
+        OK(j19_submit_step(&q, i, pix, sizeof pix));
+        OK(j19_submit_poll(&q, f, i));
+        CHECK(!memcmp(pix, expected, sizeof pix));
+    }
+    CHECK(wraps > 220);
+    printf("PASS: Gen7 CPU ring, bounds, watchdog, recovery, 20000 draws, %u wraps\n", wraps);
+}
+
+int main(void)
+{
+    validation();
+    packets();
+    watchdog();
+    corrupt();
+    full_and_wrap();
+    stress();
+    return 0;
+}
