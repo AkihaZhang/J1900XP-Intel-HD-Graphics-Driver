@@ -2,13 +2,15 @@
  * This file and the CPU queue never enter the installed driver. */
 #include "../hal/j19_d3d.h"
 #include "../submit/j19_submit.h"
+#include "model_bus.h"
 enum { SLOT_BYTES=65536, RING=0x100000, STATUS=0x101000 };
 static j19_link link;
 static j19_device device;
 static j19_render render;
 static unsigned char snapshots[4][65536];
 static unsigned lengths[4], owner[4], planned, pages, posts;
-static unsigned rings[2][1024], tails[2], done[2][2];
+static j19_port port;
+static j19_model bank;
 static unsigned upload[J19_EVENTS][J19_DRAW_STORAGE/4];
 static j19_gtt_arena arena;
 static j19_queue queue;
@@ -107,15 +109,7 @@ static HRESULT blt(j19_device *d,j19_surface *dst,j19_surface *src,
 static unsigned milliseconds(j19_device *d) { (void)d; return now; }
 static BOOL post(j19_device *d,const j19_post *p)
 {
-    unsigned ix=p->engine-1;
-    if (ix>=2 || p->start!=tails[ix] || p->count>J19_INLINE || (p->tail&7) ||
-        (p->start+p->pad+p->count*4)%4096!=p->tail) return FALSE;
-    unsigned at=p->start/4;
-    for (unsigned k=0;k<p->pad/4;k++) rings[ix][at++]=0;
-    at%=1024;
-    if (at+p->count>1024) return FALSE;
-    for (unsigned k=0;k<p->count;k++) rings[ix][at++]=p->words[k];
-    tails[ix]=p->tail;
+    if (!j19_port_post(&port,&d->flow,p)) return FALSE;
     ++posts;
     return fault!=12 && !(fault==13 && d->flow.index);
 }
@@ -134,25 +128,21 @@ static BOOL sample(j19_device *d,unsigned engine,BOOL wait,j19_sample *s)
         }
         /* For 3D the only thing simulated here is status writeback.
          * Read it from the staged packet, never from expected results. */
-        unsigned at=(tails[ix]/4+1024-j->length)%1024;
-        const unsigned *data=rings[ix]+at;
+        unsigned at=(bank.tail[ix]/4+1024-j->length)%1024;
+        const unsigned *data=bank.memory[ix]+at;
         if (j->engine==J19_RCS) {
             const j19_batch *b=&render.plan[d->flow.index].batch;
             if (data[0]!=0x18800000 || data[1]!=b->pipe.base+4096) return FALSE;
             data=upload[d->flow.index]+1024+b->count-4;
             if (data[0]!=j->address) return FALSE;
-            done[ix][0]=data[1]; done[ix][1]=data[2];
+            bus_finish(&bank,ix,data[1],data[2]);
         } else {
             if (data[j->length-3]!=(j->address|4)) return FALSE;
-            done[ix][0]=data[j->length-2]; done[ix][1]=data[j->length-1];
+            bus_finish(&bank,ix,data[j->length-2],data[j->length-1]);
         }
     }
-    s->engine=engine;
-    s->head=tails[ix];
-    s->serial=s->serial_again=done[ix][0];
-    s->epoch=s->epoch_again=done[ix][1];
-    if (fault==14) s->serial_again++;
-    return TRUE;
+    bank.torn=fault==14;
+    return j19_port_sample(&port,&d->flow,engine,s);
 }
 static BOOL quiesce(j19_device *d)
 {
@@ -209,7 +199,8 @@ DWORD APIENTRY fixture(unsigned action,unsigned arg,unsigned *out)
 {
     j19_device *d=&device;
     switch (action) {
-    case 0:
+    case 0: {
+        j19_channel channels[2];
         if (live || maps || pages || d->enabled || (arg!=4 && arg!=2 && arg!=32) ||
             j19_gtt_init(&arena,++epoch,RING,0x200000) ||
             j19_gtt_reserve(&arena,RING,8192)) return 0;
@@ -219,8 +210,11 @@ DWORD APIENTRY fixture(unsigned action,unsigned arg,unsigned *out)
             j19_gtt_bind(&arena,d->status,0x2000,1,1) ||
             j19_gtt_pin(&arena,d->status) ||
             j19_flow_init(&d->flow,&arena,d->status,0,0,50)) return 0;
-        posts=tails[0]=tails[1]=0;
-        j19_zero(done,sizeof done);
+        posts=0;
+        j19_zero(&bank,sizeof bank);
+        j19_zero(&port,sizeof port);
+        if (!bus_setup(&bank,&arena,channels,&d->flow) ||
+            !j19_port_open(&port,&bus_ops,&bank,&arena,d->status,channels,&d->flow)) return 0;
         planned=0;
         j19_zero(lengths,sizeof lengths);
         if (arg==32) {
@@ -239,6 +233,7 @@ DWORD APIENTRY fixture(unsigned action,unsigned arg,unsigned *out)
         out[2]=(unsigned)DrvEnableDirectDraw; out[3]=(unsigned)DrvDisableDirectDraw;
         out[4]=process_base;
         return 1;
+    }
     case 1: now+=arg; return j19_ready(d,NULL,TRUE);
     case 2:
         out[0]=live; out[1]=maps; out[2]=jobs; out[3]=d->used;
@@ -271,7 +266,7 @@ DWORD APIENTRY fixture(unsigned action,unsigned arg,unsigned *out)
     }
     case 10:
         out[0]=posts; out[1]=d->flow.index; out[2]=d->flow.count;
-        out[3]=done[0][0]; out[4]=done[1][0]; out[5]=d->submitted;
+        out[3]=bank.done[0][0]; out[4]=bank.done[1][0]; out[5]=d->submitted;
         out[6]=d->flow.fault;
         return 1;
     default: return 0;
