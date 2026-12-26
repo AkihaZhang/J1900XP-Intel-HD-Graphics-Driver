@@ -49,6 +49,13 @@ int j19_dp2_init(j19_dp2_context *ctx, U width, U height)
     if (!ctx || !width || !height || ((width | height) & SIGN))
         return J19_DP2_ARGUMENT;
     zero_bytes(ctx, sizeof *ctx);
+    /* D3D9 stage zero defaults. For legacy diffuse-only draws keep
+     * requiring the explicit SELECTARG1 and DIFFUSE state records. */
+    ctx->texture.color = 4;
+    ctx->texture.arg1 = ctx->texture.alpha1 = ctx->texture.alpha = 2;
+    ctx->texture.arg2 = ctx->texture.alpha2 = 1;
+    ctx->texture.address_u = ctx->texture.address_v = 1;
+    ctx->texture.min_filter = ctx->texture.mag_filter = 1;
     ctx->width = ctx->viewport.right = width;
     ctx->height = ctx->viewport.bottom = height;
     for (i = 0; i < 16; i += 5) {
@@ -65,7 +72,70 @@ static int valid_context(const j19_dp2_context *ctx)
     return !((ctx->width | ctx->height) & SIGN) &&
         r->left < r->right && r->top < r->bottom &&
         r->right <= ctx->width && r->bottom <= ctx->height &&
-        (!ctx->stream_stride || ctx->stream_stride == 16 || ctx->stream_stride == 20);
+        (!ctx->stream_stride || ctx->stream_stride == 16 || ctx->stream_stride == 20 ||
+         ctx->stream_stride == 24);
+}
+
+static U layout(U stride)
+{
+    return stride == 16 ? J19_XYZ_DIFFUSE :
+           stride == 24 ? J19_XYZ_DIFFUSE_TEX1 : J19_XYZRHW_DIFFUSE;
+}
+static int texture_change(j19_dp2_context *ctx, U stage, U key, U value)
+{
+    j19_dp2_texture *t = &ctx->texture;
+    U *known = &ctx->state.known;
+    if (stage) {
+        /* Only an explicitly disabled later stage or null binding. */
+        if (stage < 8 && ((!key && !value) || ((key==1 || key==4) && value==1)))
+            return J19_DP2_OK;
+        return J19_DP2_UNSUPPORTED;
+    }
+    switch (key) {
+    case 0: t->handle=value; break;
+    case 1:
+        if (value!=2 && value!=4) return J19_DP2_UNSUPPORTED;
+        t->color=value;
+        *known=(*known & ~J19_HAS_SELECTARG1) | (value==2 ? J19_HAS_SELECTARG1 : 0);
+        break;
+    case 2:
+        if (value>2) return J19_DP2_UNSUPPORTED;
+        t->arg1=value;
+        *known=(*known & ~J19_HAS_DIFFUSE) | (value<=1 ? J19_HAS_DIFFUSE : 0);
+        break;
+    case 3:
+    case 5:
+    case 6:
+        if (value>2) return J19_DP2_UNSUPPORTED;
+        if (key==3) t->arg2=value;
+        else if (key==5) t->alpha1=value;
+        else t->alpha2=value;
+        break;
+    case 4:
+        if (value!=2 && value!=4) return J19_DP2_UNSUPPORTED;
+        t->alpha=value;
+        break;
+    case 13:
+    case 14:
+        if (!value || value>3) return J19_DP2_UNSUPPORTED;
+        if (key==13) t->address_u=value;
+        else t->address_v=value;
+        break;
+    case 16:
+    case 17:
+        if (!value || value>2) return J19_DP2_UNSUPPORTED;
+        if (key==16) t->mag_filter=value;
+        else t->min_filter=value;
+        break;
+    case 11: /* coordinate set zero */
+    case 18: /* no mipmap filter */
+    case 19: case 20: /* no LOD bias, base level zero */
+    case 24: case 29: /* texture transforms and sRGB reads off */
+        if (value) return J19_DP2_UNSUPPORTED;
+        break;
+    default: return J19_DP2_UNSUPPORTED;
+    }
+    return J19_DP2_OK;
 }
 
 static int state_change(j19_dp2_context *ctx, U extended, U op, const B *p)
@@ -74,11 +144,14 @@ static int state_change(j19_dp2_context *ctx, U extended, U op, const B *p)
     j19_dp2_state *s = &ctx->state;
     j19_dp2_extra *e = &ctx->extra;
     if (op == TSS) {
+        if (extended) return texture_change(ctx, word(p), word(p + 2), value);
         if (word(p) != 0) return J19_DP2_UNSUPPORTED;
         key = word(p + 2);
         if (key == 1 && value == 2) s->known |= J19_HAS_SELECTARG1;
         else if (key == 2 && value == 0) s->known |= J19_HAS_DIFFUSE;
         else return J19_DP2_UNSUPPORTED;
+    } else if (extended && key==1) {
+        ctx->texture.handle=value; /* D3DRENDERSTATE_TEXTUREHANDLE */
     } else if (key == 7) {
         if (value > 2) return J19_DP2_BAD_STATE;
         s->zenable = value;
@@ -240,6 +313,11 @@ static void unpack(sink *dst, const B *v, U stride, U pos, const U start[3],
         event->command_offset = pos;
         copy_bytes(&draw->extra, &ctx->extra, sizeof draw->extra);
         copy_bytes(&draw->transforms, &ctx->transforms, sizeof draw->transforms);
+        copy_bytes(&draw->texture, &ctx->texture, sizeof draw->texture);
+        for (i = 0; i < 3; ++i) {
+            draw->uv[i][0] = stride == 24 ? dword(v + start[i] + 16) : 0;
+            draw->uv[i][1] = stride == 24 ? dword(v + start[i] + 20) : 0;
+        }
         draw->viewport = ctx->viewport;
         draw->edge_flags = edges;
         for (i = 0; i < 3; ++i) draw->vertex_offsets[i] = start[i];
@@ -249,7 +327,7 @@ static void unpack(sink *dst, const B *v, U stride, U pos, const U start[3],
     }
     t->command_offset = pos;
     t->vertex_offset = start[0];
-    t->fvf = stride == 16 ? J19_XYZ_DIFFUSE : J19_XYZRHW_DIFFUSE;
+    t->fvf = layout(stride);
     t->state = ctx->state;
     for (i = 0; i < 3; ++i) {
         const B *p = v + start[i];
@@ -257,7 +335,7 @@ static void unpack(sink *dst, const B *v, U stride, U pos, const U start[3],
         t->v[i].y = dword(p + 4);
         t->v[i].z = dword(p + 8);
         t->v[i].rhw = stride == 20 ? dword(p + 12) : 0;
-        t->v[i].argb = dword(p + stride - 4);
+        t->v[i].argb = dword(p + (stride == 20 ? 16 : 12));
     }
 }
 
@@ -345,9 +423,10 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
                     ctx->stream_stride = 0;  /* unbind all streams */
                     ctx->shader_fvf = UINT_MAX;
                 } else {
-                    if (handle != J19_XYZ_DIFFUSE && handle != J19_XYZRHW_DIFFUSE)
+                    if (handle != J19_XYZ_DIFFUSE && handle != J19_XYZRHW_DIFFUSE &&
+                        handle != J19_XYZ_DIFFUSE_TEX1)
                         return J19_DP2_UNSUPPORTED;
-                    if (handle != (stride == 16 ? J19_XYZ_DIFFUSE : J19_XYZRHW_DIFFUSE))
+                    if (handle != (layout(stride)))
                         return J19_DP2_STREAM;
                     ctx->shader_fvf = handle;
                 }
@@ -364,7 +443,7 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
             continue;
         }
         if (ctx->shader_fvf &&
-            ctx->shader_fvf != (stride == 16 ? J19_XYZ_DIFFUSE : J19_XYZRHW_DIFFUSE))
+            ctx->shader_fvf != (layout(stride)))
             return J19_DP2_STREAM;
         if (op == ISTRIP || op == IFAN) {
             U base;
@@ -468,6 +547,7 @@ static int decode(j19_dp2_context *ctx, U events, const B *commands, U command_b
         return J19_DP2_ARGUMENT;
     if (fvf == J19_XYZ_DIFFUSE) stride = 16;
     else if (fvf == J19_XYZRHW_DIFFUSE) stride = 20;
+    else if (events && fvf == J19_XYZ_DIFFUSE_TEX1) stride = 24;
     else return J19_DP2_UNSUPPORTED;
 
     /* Validate up front, replay only immutable snapshots. Both passes start

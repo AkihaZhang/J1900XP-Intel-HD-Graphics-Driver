@@ -28,6 +28,7 @@ typedef struct j19_render {
 
 BOOL j19_d3d_available(j19_device *);
 BOOL j19_d3d_attach(j19_device *);
+void j19_d3d_forget(j19_device *,j19_surface *);
 void j19_d3d_detach(j19_device *);
 void j19_d3d_info(DD_HALINFO *);
 void j19_d3d_retire(j19_device *);

@@ -23,7 +23,7 @@ typedef struct j19_batch {
 int j19_engine_render(const j19_gtt_arena *,const j19_dd_surface *,
                       j19_gtt_handle storage,j19_gtt_handle status,
                       unsigned mode,unsigned urb_kb,unsigned serial,
-                      const j19_dp2_draw *,j19_batch *,j19_job *);
+                      const j19_dp2_draw *,const j19_texture *,j19_batch *,j19_job *);
 int j19_engine_blt(const j19_gtt_arena *,const j19_dd_surface *,const j19_dd_rect *,
                    const j19_dd_surface *,const j19_dd_rect *,unsigned color,
                    j19_gtt_handle status,unsigned serial,j19_job *);

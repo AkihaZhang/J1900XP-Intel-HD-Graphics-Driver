@@ -75,7 +75,8 @@ class Hal(Image):
         hr=self.request(self.d[3],16,GLOBAL,DESC,DESC+128,1,-1,0)
         if not hr:
             pitch=(w*self.bpp+63)&~63
-            assert self.get(g,2)==(1,pitch*(h+int(bool(caps&0x2000) and h%2)))
+            aligned=h+int(bool(caps&0x3000) and h%2)
+            assert self.get(g,2)==(1,pitch*aligned+64*int(bool(caps&0x1000)))
             assert self.get(g+12)[0]==self.get(DESC+16)[0]==pitch
             assert self.get(l+12)[0]==self.get(g+32)[0]!=0
             assert self.get(g+36,4)==(32,65 if alpha else 64,0,self.bpp*8) and self.get(g+64)[0]==alpha

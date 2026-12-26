@@ -40,14 +40,14 @@ static void build(void)
 {
     j19_dd_rect all={0,0,64,64};
     j19_gtt_handle small=allocate(2,0x6000,0);
-    CHECK(!j19_engine_render(&a,&rt,small,status,1,16,1,&tri,&batch,&draw));
-    CHECK(!j19_engine_render(&a,&rt,storage,storage,1,16,1,&tri,&batch,&draw));
-    CHECK(!j19_engine_render(&a,&rt,storage,status,0,16,1,&tri,&batch,&draw));
-    CHECK(!j19_engine_render(&a,&rt,storage,status,1,15,1,&tri,&batch,&draw));
-    CHECK(!j19_engine_render(&a,&rt,storage,status,1,16,0,&tri,&batch,&draw));
+    CHECK(!j19_engine_render(&a,&rt,small,status,1,16,1,&tri,NULL,&batch,&draw));
+    CHECK(!j19_engine_render(&a,&rt,storage,storage,1,16,1,&tri,NULL,&batch,&draw));
+    CHECK(!j19_engine_render(&a,&rt,storage,status,0,16,1,&tri,NULL,&batch,&draw));
+    CHECK(!j19_engine_render(&a,&rt,storage,status,1,15,1,&tri,NULL,&batch,&draw));
+    CHECK(!j19_engine_render(&a,&rt,storage,status,1,16,0,&tri,NULL,&batch,&draw));
     CHECK(!j19_engine_blt(&a,&rt,&all,NULL,NULL,0,rt.handle,1,&fill));
     CHECK(j19_engine_blt(&a,&rt,&all,NULL,NULL,0xff123456,status,1,&fill));
-    CHECK(j19_engine_render(&a,&rt,storage,status,2,16,2,&tri,&batch,&draw));
+    CHECK(j19_engine_render(&a,&rt,storage,status,2,16,2,&tri,NULL,&batch,&draw));
     CHECK(fill.engine==J19_BCS && fill.address==0x101040 && fill.length==10);
     CHECK(fill.ring[6]==0x13004002 && fill.ring[7]==0x101044);
     CHECK(draw.engine==J19_RCS && draw.address==0x101000 && draw.length==2);
@@ -73,6 +73,77 @@ static void build(void)
         batch.dw[243-i]^=1;
     }
 }
+static void textured(const char *path)
+{
+    j19_texture t={0};
+    FILE *f;
+    j19_dp2_draw v=tri;
+    v.triangle.state.known=7;
+    v.triangle.fvf=J19_XYZ_DIFFUSE_TEX1;
+    v.texture=(j19_dp2_texture){77,4,2,1,4,2,1,3,2,2,1};
+    for (U i=0;i<3;i++) {
+        v.triangle.v[i].x=i==1?0x3f800000:0;
+        v.triangle.v[i].y=i==2?0x3f800000:0;
+        v.triangle.v[i].z=0x3f000000;
+        v.triangle.v[i].argb=(0xffu<<(i*8))|0x80000000;
+        v.uv[i][0]=v.triangle.v[i].x;
+        v.uv[i][1]=v.triangle.v[i].y;
+    }
+    t.image=rt;
+    t.alpha=1;
+    t.image.width=15; t.image.height=63; t.image.pitch=64;
+#define RUN_TEX() j19_engine_render(&a,&rt,storage,status,2,16,2,&v,&t,&batch,&draw)
+    CHECK(!RUN_TEX()); /* target alias */
+    t.image.handle=status; CHECK(!RUN_TEX());
+    t.image.handle=storage; CHECK(!RUN_TEX());
+    t.image.handle=allocate(1,0x7000,1);
+    CHECK(!RUN_TEX()); /* 63 rows => 64 padded, then 64 more bytes */
+    t.image.height=62; CHECK(RUN_TEX());
+    t.image.height=63;
+    t.image.handle=allocate(2,0x8000,1);
+    U n=0;
+    for (U i=0;i<11;i++) {
+        j19_texture old=t;
+        j19_dp2_draw saved=v;
+        if (i==0) t.alpha=2;
+        if (i==1) t.image.format=J19_BLT_LINEAR_RGB565;
+        if (i==2) t.image.pitch=60;
+        if (i==3) t.image.width=17;
+        if (i==4) t.image.height=0;
+        if (i==5) v.uv[2][1]=0x7f800000;
+        if (i==6) v.uv[0][0]=0xffc00001;
+        if (i==7) v.texture.address_u=0;
+        if (i==8) v.texture.min_filter=3;
+        if (i==9) v.texture.handle=0;
+        if (i==10) v.texture.arg2=2;
+        CHECK(!RUN_TEX());
+        t=old; v=saved;
+    }
+    CHECK(RUN_TEX());
+    CHECK(draw.engine==J19_RCS && batch.count==246);
+    CHECK(batch.pipe.dw[74]==0x14018 && batch.pipe.dw[76]==0x104647);
+    CHECK(batch.pipe.dw[78]==0x78090005 && batch.pipe.dw[83]==0x02850010);
+    CHECK(batch.pipe.dw[84]==0x11230000 && batch.pipe.dw[85]==0x7b000005);
+    CHECK(batch.pipe.dw[35]==0x101000 && batch.pipe.dw[49]==0x800810);
+    CHECK(batch.pipe.dw[67]==0x08080000 && batch.pipe.page[33]==J19_TEXTURE);
+    CHECK(batch.pipe.page[J19_TEXTURE/4]==0x23000000);
+    CHECK(batch.pipe.page[J19_SAMPLER/4]==0x20004000);
+    CHECK(batch.pipe.page[J19_SAMPLER/4+3]==0x2a08a);
+    CHECK(j19_engine_image(&a,storage,&batch,&draw,image,J19_DRAW_STORAGE));
+    for (U i=0;i<batch.count;i++) if (batch.dw[i]==0x782f0000) {
+        CHECK(batch.dw[i+1]==J19_SAMPLER); ++n;
+    }
+    CHECK(n==1);
+    f=fopen(path,"wb");
+    CHECK(f && fwrite(image,1,J19_DRAW_STORAGE,f)==J19_DRAW_STORAGE && !fclose(f));
+    batch.pipe.count=UINT_MAX;
+    CHECK(!j19_engine_image(&a,storage,&batch,&draw,image,J19_DRAW_STORAGE));
+    v.texture.alpha=2; t.alpha=0;
+    CHECK(RUN_TEX() && batch.pipe.page[J19_TEXTURE/4]==0x23a40000);
+    CHECK(!j19_gtt_unpin(&a,t.image.handle) && !RUN_TEX());
+#undef RUN_TEX
+}
+
 static j19_sample sample(const j19_post *p,U n)
 {
     return (j19_sample){p->engine,p->tail,n,77,n,77};
@@ -158,9 +229,10 @@ static void stress(void)
 int main(int argc,char **argv)
 {
     init(); build(); schedule(); stress();
-    if (argc==2) {
+    if (argc>=2) {
         FILE *f=fopen(argv[1],"wb");
         CHECK(f && fwrite(image,1,J19_DRAW_STORAGE,f)==J19_DRAW_STORAGE && !fclose(f));
     }
+    if (argc==3) textured(argv[2]);
     return 0;
 }

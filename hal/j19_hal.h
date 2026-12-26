@@ -20,11 +20,14 @@ typedef struct {
     DD_DIRECTDRAW_GLOBAL *dd;
     DD_SURFACE_LOCAL *local;
     DD_SURFACE_GLOBAL *global;
+    DD_DIRECTDRAW_LOCAL *client;
+    unsigned runtime_id;
 } j19_surface;
 
 typedef struct {
     unsigned serial, owner;
     DD_DIRECTDRAW_GLOBAL *dd;
+    DD_DIRECTDRAW_LOCAL *client;
     j19_surface *target;
     j19_dp2_context dp2;
 } j19_context;
@@ -61,6 +64,7 @@ struct j19_device {
     unsigned last_serial, submitted, enabled, lost;
     j19_surface surfaces[J19_SURFACES];
     j19_surface *writing, *reading;
+    unsigned sampled; /* slot mask, held until all jobs retire */
 };
 static inline void j19_zero(void *p,unsigned n) {
     unsigned char *b=p;

@@ -29,13 +29,21 @@ typedef struct {
     HANDLE hCreatorProcess;
 } DD_SURFACE_GLOBAL;
 
+typedef struct {
+    DWORD dwMipMapCount;
+    PVOID lpVideoPort;
+    DWORD dwOverlayFlags;
+    DWORD capsEx[3];
+    DWORD dwSurfaceHandle;
+} DD_SURFACE_MORE;
 typedef struct _DD_SURFACE_LOCAL {
     DD_SURFACE_GLOBAL *lpGbl;
     DWORD dwFlags;
     DDSCAPS ddsCaps;
     ULONG_PTR dwReserved1;
     DDCOLORKEY keys[2];
-    PVOID lpSurfMore, attachments[2];
+    DD_SURFACE_MORE *lpSurfMore;
+    PVOID attachments[2];
     RECT rcOverlaySrc;
 } DD_SURFACE_LOCAL, *PDD_SURFACE_LOCAL;
 
@@ -140,3 +148,22 @@ typedef struct _DD_HALINFO {
     DWORD dwFlags;
     PVOID lpD3DGlobalDriverData, lpD3DHALCallbacks, lpD3DBufCallbacks;
 } DD_HALINFO;
+
+typedef struct {
+    DWORD dwFlags;
+    DD_DIRECTDRAW_LOCAL *lpDDLcl;
+    DD_SURFACE_LOCAL *lpDDSLcl;
+    HRESULT ddRVal;
+} DD_CREATESURFACEEXDATA;
+typedef struct {
+    DWORD dwFlags;
+    DD_DIRECTDRAW_LOCAL *pDDLcl;
+    HRESULT ddRVal;
+} DD_DESTROYDDLOCALDATA;
+typedef struct {
+    DWORD dwSize, dwFlags;
+    PVOID AlphaBlt;
+    DWORD (APIENTRY *CreateSurfaceEx)(DD_CREATESURFACEEXDATA *);
+    PVOID GetDriverState;
+    DWORD (APIENTRY *DestroyDDLocal)(DD_DESTROYDDLOCALDATA *);
+} DD_MISCELLANEOUS2CALLBACKS;

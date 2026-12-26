@@ -18,7 +18,7 @@ static int finite_xyz(U bits)
     return (bits & 0x7f800000u) != 0x7f800000u;
 }
 
-static int within_region(const j19_draw_region *r)
+static int within_region(const j19_draw_region *r,U size)
 {
     /* Conservative policy. Reject page zero and never wrap an addition. */
     if ((r->gpu_base | r->mapped_bytes | r->gtt_bytes) & 4095u) return 0;
@@ -26,7 +26,7 @@ static int within_region(const j19_draw_region *r)
         r->gpu_base >= r->gtt_bytes ||
         r->mapped_bytes > r->gtt_bytes - r->gpu_base) return 0;
     if ((r->byte_offset & 15u) || r->byte_offset > r->mapped_bytes) return 0;
-    return J19_DRAW_VERTEX_BYTES <= r->mapped_bytes - r->byte_offset;
+    return size <= r->mapped_bytes - r->byte_offset;
 }
 
 /* Gen7 GFXPIPE 3D command type 3, subtype 3. Length excludes first two DWs. */
@@ -40,28 +40,25 @@ static int within_region(const j19_draw_region *r)
 #define VLV_MOCS_L3 1u
 #define TRILIST 4u
 
-int j19_draw_encode(const j19_dp2_triangle *triangle,
-                    const j19_draw_region *region,
-                    j19_draw_fragment *out, U capacity_bytes)
+static int encode(const j19_dp2_triangle *triangle, const U (*uv)[2],
+                  const j19_draw_region *region, U *dw, B *vertices)
 {
-    U i, start;
-    U *dw;
-    if (!triangle || !region || !out) return J19_DRAW_ARGUMENT;
-    if (capacity_bytes < sizeof(*out)) return J19_DRAW_CAPACITY;
-    if (!within_region(region)) return J19_DRAW_RANGE;
-    if (triangle->fvf != J19_XYZ_DIFFUSE) return J19_DRAW_FORMAT;
+    U i, start, stride = uv ? J19_TEX_STRIDE : J19_DRAW_STRIDE;
+    if (!within_region(region, 3 * stride)) return J19_DRAW_RANGE;
+    if (triangle->fvf != (uv ? J19_XYZ_DIFFUSE_TEX1 : J19_XYZ_DIFFUSE))
+        return J19_DRAW_FORMAT;
     for (i = 0; i < 3; ++i) {
         const j19_dp2_vertex *v = &triangle->v[i];
-        if (v->rhw || !finite_xyz(v->x) || !finite_xyz(v->y) || !finite_xyz(v->z))
+        if ((uv && (!finite_xyz(uv[i][0]) || !finite_xyz(uv[i][1]))) ||
+            v->rhw || !finite_xyz(v->x) || !finite_xyz(v->y) || !finite_xyz(v->z))
             return J19_DRAW_VERTEX;
     }
 
     /* The DP2 offsets describe the source stream, never GPU addresses. */
     start = region->gpu_base + region->byte_offset;
-    dw = out->dw;
     for (i = 0; i < 3; ++i) {
         const j19_dp2_vertex *v = &triangle->v[i];
-        B *p = out->vertices + i * J19_DRAW_STRIDE;
+        B *p = vertices + i * stride;
         little32(p, v->x);
         little32(p + 4, v->y);
         little32(p + 8, v->z);
@@ -70,23 +67,33 @@ int j19_draw_encode(const j19_dp2_triangle *triangle,
         p[13] = (B)(v->argb >> 8);
         p[14] = (B)v->argb;
         p[15] = (B)(v->argb >> 24);
+        if (uv) {
+            little32(p + 16, uv[i][0]);
+            little32(p + 20, uv[i][1]);
+        }
     }
 
     /* 3DSTATE_VERTEX_BUFFERS: per-vertex linear VB0, update addresses.
      * MOCS 1 selects L3, leaves CPU snooping to the GTT entry on VLV.
      * This does not arrange visibility of any actual CPU writes. */
     dw[0] = HEADER(0u, 8u, 5u);
-    dw[1] = (VLV_MOCS_L3 << 16) | (1u << 14) | J19_DRAW_STRIDE;
+    dw[1] = (VLV_MOCS_L3 << 16) | (1u << 14) | stride;
     dw[2] = start;
-    dw[3] = start + J19_DRAW_VERTEX_BYTES - 1u; /* inclusive */
+    dw[3] = start + 3 * stride - 1u; /* inclusive */
     dw[4] = 0u;
 
-    /* 3DSTATE_VERTEX_ELEMENTS: two consecutive float4 inputs for a VS. */
-    dw[5] = HEADER(0u, 9u, 5u);
+    /* 3DSTATE_VERTEX_ELEMENTS: two or three float4 inputs for a VS. */
+    dw[5] = HEADER(0u, 9u, (uv ? 7u : 5u));
     dw[6] = VALID | (R32G32B32_FLOAT << 16);
     dw[7] = COMPONENTS(STORE_SRC, STORE_SRC, STORE_SRC, STORE_1_FP);
     dw[8] = VALID | (R8G8B8A8_UNORM << 16) | 12u;
     dw[9] = COMPONENTS(STORE_SRC, STORE_SRC, STORE_SRC, STORE_SRC);
+
+    if (uv) {
+        dw[10] = VALID | (133u << 16) | 16u; /* R32G32_FLOAT at byte 16 */
+        dw[11] = COMPONENTS(STORE_SRC, STORE_SRC, 2u, STORE_1_FP);
+        dw += 2;
+    }
 
     /* 3DPRIMITIVE: direct sequential triangle list, no index buffer. */
     dw[10] = HEADER(3u, 0u, 7u);
@@ -97,4 +104,21 @@ int j19_draw_encode(const j19_dp2_triangle *triangle,
     dw[15] = 0u; /* start instance */
     dw[16] = 0u; /* base vertex */
     return J19_DRAW_OK;
+}
+
+int j19_draw_encode(const j19_dp2_triangle *triangle,
+                    const j19_draw_region *region,
+                    j19_draw_fragment *out, U capacity_bytes)
+{
+    if (!triangle || !region || !out) return J19_DRAW_ARGUMENT;
+    if (capacity_bytes < sizeof(*out)) return J19_DRAW_CAPACITY;
+    return encode(triangle,0,region,out->dw,out->vertices);
+}
+
+int j19_draw_textured(const j19_dp2_draw *draw,const j19_draw_region *region,
+                      j19_textured_fragment *out,U capacity_bytes)
+{
+    if (!draw || !region || !out) return J19_DRAW_ARGUMENT;
+    if (capacity_bytes < sizeof(*out)) return J19_DRAW_CAPACITY;
+    return encode(&draw->triangle,draw->uv,region,out->dw,out->vertices);
 }

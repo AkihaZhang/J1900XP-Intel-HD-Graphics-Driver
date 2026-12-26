@@ -39,6 +39,7 @@ void j19_d3d_retire(j19_device *d)
     if (!r) return;
     while (r->pages) r->release(d,r->state[--r->pages]);
     r->count=0;
+    d->sampled=0;
 }
 
 static j19_context *context(unsigned id)
@@ -51,12 +52,91 @@ static j19_context *context(unsigned id)
     }
     return NULL;
 }
+/* Video-memory resources only. Runtime handles are scoped to lpDDLcl,
+ * further restricted to a live owner PID. Never index a table by handle. */
+static j19_surface *resource(j19_context *c,unsigned handle,unsigned usage)
+{
+    if (!handle || !adapter || adapter->lost) return NULL;
+    for (unsigned i=0;i<J19_SURFACES;i++) {
+        j19_surface *s=adapter->surfaces+i;
+        if (s->client==c->client && s->runtime_id==handle && (s->caps&usage) &&
+            s->owner==c->owner && j19_lookup(adapter,c->dd,s->local)==s) return s;
+    }
+    return NULL;
+}
+void j19_d3d_forget(j19_device *d,j19_surface *s)
+{
+    if (!s->client || !s->runtime_id || !d->render) return;
+    for (unsigned i=0;i<J19_CONTEXTS;i++) {
+        j19_context *c=d->render->contexts+i;
+        if (c->client==s->client && c->owner==s->owner &&
+            c->dp2.texture.handle==s->runtime_id) c->dp2.texture.handle=0;
+    }
+    s->client=NULL;
+    s->runtime_id=0;
+}
+
+static DWORD APIENTRY create_ex(DD_CREATESURFACEEXDATA *p)
+{
+    j19_device *d=adapter;
+    DD_SURFACE_LOCAL *l;
+    DD_DIRECTDRAW_LOCAL *client;
+    j19_surface *s;
+    DD_SURFACE_MORE *more;
+    unsigned id;
+    if (!p) return 0;
+    if (!d || !d->enabled || d->lost) return HANDLED(p,DDERR_SURFACELOST);
+    if (p->dwFlags) return HANDLED(p,DDERR_UNSUPPORTED); /* no handle swaps */
+    if (!(client=p->lpDDLcl) || !client->lpGbl || j19_from_pdev(client->lpGbl->dhpdev)!=d ||
+        !(l=p->lpDDSLcl) || !(more=l->lpSurfMore) || !(id=more->dwSurfaceHandle))
+        return HANDLED(p,DDERR_INVALIDPARAMS);
+    if (l->ddsCaps.dwCaps&DDSCAPS_SYSTEMMEMORY || more->dwMipMapCount>1)
+        return HANDLED(p,DDERR_UNSUPPORTED);
+    s=j19_lookup(d,client->lpGbl,l);
+    if (!s) return HANDLED(p,DDERR_INVALIDOBJECT);
+    if (s->runtime_id) return HANDLED(p,(s->client==client && s->runtime_id==id)?
+                                      DD_OK:DDERR_INVALIDOBJECT);
+    for (unsigned i=0;i<J19_SURFACES;i++) {
+        j19_surface *other=d->surfaces+i;
+        if (other->client==client && other->runtime_id==id)
+            return HANDLED(p,DDERR_INVALIDOBJECT);
+    }
+    for (unsigned i=0;i<J19_CONTEXTS;i++) {
+        j19_context *c=d->render->contexts+i;
+        if (c->target==s && c->client!=client) return HANDLED(p,DDERR_INVALIDOBJECT);
+    }
+    s->client=client;
+    s->runtime_id=id;
+    return HANDLED(p,DD_OK);
+}
+static DWORD APIENTRY destroy_local(DD_DESTROYDDLOCALDATA *p)
+{
+    j19_device *d=adapter;
+    unsigned pid;
+    if (!p) return 0;
+    if (!d || !d->enabled || p->dwFlags || !p->pDDLcl || !p->pDDLcl->lpGbl ||
+        p->pDDLcl->lpGbl->dhpdev==NULL || j19_from_pdev(p->pDDLcl->lpGbl->dhpdev)!=d ||
+        !(pid=d->ops->process(d))) return HANDLED(p,DDERR_INVALIDOBJECT);
+    /* This only drops associations. DD owns video-memory destruction.
+     * Keep any in-flight references until the hardware fence retires. */
+    for (unsigned i=0;i<J19_CONTEXTS;i++) {
+        j19_context *c=d->render->contexts+i;
+        if (c->client==p->pDDLcl && c->owner==pid) discard(c);
+    }
+    for (unsigned i=0;i<J19_SURFACES;i++) {
+        j19_surface *s=d->surfaces+i;
+        if (s->client==p->pDDLcl && s->owner==pid) j19_d3d_forget(d,s);
+    }
+    return HANDLED(p,DD_OK);
+}
+
 static HRESULT bind_target(j19_context *c,DD_SURFACE_LOCAL *target,DD_SURFACE_LOCAL *z)
 {
     j19_surface *s;
     if (z || !target) return DDERR_UNSUPPORTED;
     s=j19_lookup(adapter,c->dd,target);
     if (!s || adapter->lost) return DDERR_SURFACELOST;
+    if (s->client && s->client!=c->client) return DDERR_INVALIDOBJECT;
     if (!(s->caps&DDSCAPS_3DDEVICE)) return DDERR_INVALIDPARAMS;
     if (s->locked) return DDERR_SURFACEBUSY;
     if (!c->target) {
@@ -87,7 +167,7 @@ static DWORD APIENTRY context_create(D3DNTHAL_CONTEXTCREATEDATA *p)
         p->ddrval=DDERR_OUTOFMEMORY;
         return NO_CONTEXT;
     }
-    c->owner=p->dwPID; c->dd=p->lpDDLcl->lpGbl;
+    c->owner=p->dwPID; c->dd=p->lpDDLcl->lpGbl; c->client=p->lpDDLcl;
     hr=bind_target(c,p->lpDDSLcl,p->lpDDSZLcl);
     if (hr!=DD_OK) { discard(c); return DXRET(p,hr); }
     p->dwhContext=c->serial=++sequence;
@@ -148,10 +228,21 @@ static HRESULT stage(j19_context *c,unsigned n,unsigned *error)
         jobs[i]=&plan->job;
         if (e->kind==J19_DP2_DRAW) {
             j19_gtt_handle *h=r->state+r->pages;
+            const j19_dp2_draw *draw=&e->data.draw;
+            j19_texture tex;
+            j19_surface *source=NULL;
+            if (draw->texture.handle) {
+                source=resource(c,draw->texture.handle,DDSCAPS_TEXTURE);
+                if (!source || source==c->target) { hr=DDERR_INVALIDOBJECT; goto rollback; }
+                if (source->locked) { hr=DDERR_SURFACEBUSY; goto rollback; }
+                tex.image=source->image;
+                tex.alpha=source->alpha;
+                d->sampled|=1u<<(unsigned)(source-d->surfaces);
+            }
             if (!r->acquire(d,h)) { hr=DDERR_OUTOFVIDEOMEMORY; goto rollback; }
             ++r->pages;
             if (!j19_engine_render(d->arena,t,*h,d->status,r->mode,r->urb_kb,
-                                   d->submitted+i+1,&e->data.draw,&plan->batch,&plan->job)) {
+                                   d->submitted+i+1,draw,source?&tex:NULL,&plan->batch,&plan->job)) {
                 hr=DDERR_UNSUPPORTED;
                 goto rollback;
             }
@@ -191,6 +282,8 @@ static HRESULT decode(j19_context *c,const unsigned char *cmd,unsigned len,
     if (rc==J19_DP2_UNSUPPORTED) return UNPARSED;
     if (rc==J19_DP2_CAPACITY) return DDERR_OUTOFMEMORY;
     if (rc!=J19_DP2_OK) return DDERR_INVALIDPARAMS;
+    if (next.texture.handle && !resource(c,next.texture.handle,DDSCAPS_TEXTURE))
+        return DDERR_INVALIDOBJECT;
     hr=stage(c,n,error);
     if (hr==DD_OK) j19_copy(&c->dp2,&next,sizeof next);
     return hr;
@@ -210,11 +303,13 @@ static DWORD APIENTRY draw2(D3DNTHAL_DRAWPRIMITIVES2DATA *p)
     if (hr!=DD_OK) return DXRET(p,hr);
     /* Single buffering. SWAP and REQ* are hints, never exchange buffers.
      * EXECUTEBUFFER would also require updating the runtime's state array. */
-    if ((p->dwFlags&~0x3du) || p->dwVertexType!=J19_XYZ_DIFFUSE)
+    if ((p->dwFlags&~0x3du) ||
+        (p->dwVertexType!=J19_XYZ_DIFFUSE && p->dwVertexType!=J19_XYZ_DIFFUSE_TEX1))
         return DXRET(p,DDERR_UNSUPPORTED);
     stride=p->dwVertexSize; /* aliases ddrval */
     if (!p->dwCommandLength || !p->lpDDCommands || p->dwCommandLength>MAX_CAPTURE ||
-        p->dwCommandOffset>UINT_MAX-p->dwCommandLength || stride!=16 ||
+        p->dwCommandOffset>UINT_MAX-p->dwCommandLength ||
+        stride!=(p->dwVertexType==J19_XYZ_DIFFUSE_TEX1 ? J19_TEX_STRIDE : J19_DRAW_STRIDE) ||
         p->dwVertexLength>MAX_CAPTURE/stride) return DXRET(p,DDERR_INVALIDPARAMS);
     bytes=stride*p->dwVertexLength;
     if (p->dwVertexOffset>UINT_MAX-bytes) return DXRET(p,DDERR_INVALIDPARAMS);
@@ -264,8 +359,13 @@ static DWORD APIENTRY validate(D3DNTHAL_VALIDATETEXTURESTAGESTATEDATA *p)
     c=context(p->dwhContext);
     if (!c) { p->ddrval=DDERR_INVALIDOBJECT; return BAD_CONTEXT; }
     if (adapter->lost) return DXRET(p,DDERR_SURFACELOST);
-    if (p->dwFlags || (c->dp2.state.known&(J19_HAS_SELECTARG1|J19_HAS_DIFFUSE))!=
-                       (J19_HAS_SELECTARG1|J19_HAS_DIFFUSE)) return DXRET(p,DDERR_UNSUPPORTED);
+    if (p->dwFlags || !j19_stage_mode(&c->dp2.state,&c->dp2.texture))
+        return DXRET(p,DDERR_UNSUPPORTED);
+    if (c->dp2.texture.handle) {
+        j19_surface *s=resource(c,c->dp2.texture.handle,DDSCAPS_TEXTURE);
+        if (!s || s==c->target) return DXRET(p,DDERR_INVALIDOBJECT);
+        if (s->locked) return DXRET(p,DDERR_SURFACEBUSY);
+    }
     p->dwNumPasses=1;
     return DXRET(p,DD_OK);
 }
@@ -273,10 +373,12 @@ static DWORD APIENTRY validate(D3DNTHAL_VALIDATETEXTURESTAGESTATEDATA *p)
 static D3DNTHAL_CALLBACKS primary={sizeof primary,context_create,context_destroy,destroy_all,{0}};
 static const D3DNTHAL_CALLBACKS2 secondary={sizeof secondary,1,set_target,{0}};
 static const D3DNTHAL_CALLBACKS3 tertiary={sizeof tertiary,0xd,clear2,NULL,validate,draw2};
+static const DD_MISCELLANEOUS2CALLBACKS misc2={sizeof misc2,10,NULL,create_ex,NULL,destroy_local};
 static const GUID ids[]={
     {0x7bf06990,0x8794,0x11d0,{0x91,0x39,0x08,0,0x36,0xd2,0xef,2}},
     {0x0ba584e1,0x70b6,0x11d0,{0x88,0x9d,0,0xaa,0,0xbb,0xb7,0x6a}},
-    {0xddf41230,0xec0a,0x11d0,{0xa9,0xb6,0,0xaa,0,0xc0,0x99,0x3e}}
+    {0xddf41230,0xec0a,0x11d0,{0xa9,0xb6,0,0xaa,0,0xc0,0x99,0x3e}},
+    {0x406b2f00,0x3e5a,0x11d1,{0xb6,0x40,0,0xaa,0,0xa1,0xf9,0x6a}}
 };
 enum { QUERY_CAPS8=1, FORMAT_COUNT=2, FORMAT=3, DX_VERSION=4, QUERY_CAPS9=16,
        QUERY_DDI_VERSION=35 };
@@ -319,13 +421,13 @@ static DWORD info2(DD_GETDRIVERINFODATA *p)
         DDNT_GETFORMATDATA *f=(DDNT_GETFORMATDATA *)q;
         DDPIXELFORMAT *pf=&f->format;
         if (f->dwFormatIndex>=2) return HANDLED(p,DDERR_INVALIDPARAMS);
-        /* Only private offscreen X8R8G8B8/A8R8G8B8 targets. A8 needs
-         * DDSCAPS_3DDEVICE. No primary, scanout or 3DACCELERATION bit. */
+        /* Private offscreen X8R8G8B8/A8R8G8B8 targets and textures.
+         * No plain A8 allocations. No primary, scanout or 3DACCELERATION bit. */
         j19_zero(pf,sizeof *pf);
         pf->dwSize=sizeof *pf;
         pf->dwFlags=0x00200000u; /* DDPF_D3DFORMAT */
         pf->dwFourCC=f->dwFormatIndex?21:22;
-        pf->dwOperations=8u|(f->dwFormatIndex?0:0x4000u);
+        pf->dwOperations=1u|8u|(f->dwFormatIndex?0:0x4000u);
     }
     p->dwActualSize=bytes;
     return HANDLED(p,DD_OK);
@@ -333,8 +435,8 @@ static DWORD info2(DD_GETDRIVERINFODATA *p)
 
 static DWORD APIENTRY driver_info(DD_GETDRIVERINFODATA *p)
 {
-    static const void *const tables[]={&primary,&secondary,&tertiary};
-    static const unsigned sizes[]={sizeof primary,sizeof secondary,sizeof tertiary};
+    static const void *const tables[]={&primary,&secondary,&tertiary,&misc2};
+    static const unsigned sizes[]={sizeof primary,sizeof secondary,sizeof tertiary,sizeof misc2};
     j19_device *d;
     if (!p || p->dwSize!=sizeof *p) return 0;
     p->dwActualSize=0;
@@ -343,7 +445,7 @@ static DWORD APIENTRY driver_info(DD_GETDRIVERINFODATA *p)
     if (guid_is(&info2_id,&p->guidInfo)) return info2(p);
     if (p->dwExpectedSize && !p->lpvData)
         return HANDLED(p,DDERR_INVALIDPARAMS);
-    for (unsigned i=0;i<3;i++) {
+    for (unsigned i=0;i<sizeof ids/sizeof ids[0];i++) {
         if (!guid_is(&ids[i],&p->guidInfo)) continue;
         p->dwActualSize=sizes[i];
         if (p->dwExpectedSize<sizes[i]) return HANDLED(p,DDERR_MOREDATA);

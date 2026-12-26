@@ -69,7 +69,7 @@ static int batch(const B *c, U n, U bytes, U fvf, U cap)
         for (i=0;i<count;++i) {
             CHECK(events[i].command_offset < n);
             if (events[i].kind == J19_DP2_DRAW) {
-                U j, stride = fvf == 0x42 ? 16 : 20;
+                U j, stride = fvf == 0x42 ? 16 : fvf==0x142 ? 24 : 20;
                 const j19_dp2_draw *d = &events[i].data.draw;
                 CHECK(d->triangle.command_offset == events[i].command_offset);
                 CHECK(d->triangle.vertex_offset == d->vertex_offsets[0]);
@@ -78,7 +78,7 @@ static int batch(const B *c, U n, U bytes, U fvf, U cap)
                     U at = d->vertex_offsets[j];
                     CHECK(bytes >= stride && at <= bytes - stride);
                     CHECK((d->triangle.v[j].x & 255u) == v[at]);
-                    CHECK((d->triangle.v[j].argb >> 24) == v[at+stride-1]);
+                    CHECK((d->triangle.v[j].argb >> 24) == v[at+(stride==20?19:15)]);
                 }
             } else {
                 const j19_dp2_rect *r = &events[i].data.clear.rect;
@@ -142,6 +142,39 @@ static void test_fixed_shader(void)
     CHECK(batch(vs,7,0,0x42,0)==J19_DP2_TRUNCATED);
     CHECK(!batch(vs,sizeof vs,0,0x42,0));
     CHECK(!batch(um,sizeof um,48,0x42,1));
+    CHECK(!j19_dp2_init(&ctx,64,64));
+}
+
+static void test_texture_stage(void)
+{
+    B packet[]={
+        25,0,6,0, 0,0,0,0,D(17), 0,0,13,0,D(3), 0,0,14,0,D(2),
+        0,0,17,0,D(2), 0,0,16,0,D(1), 1,0,1,0,D(1),
+        47,0,1,0,D(0x142), 50,0,1,0,D(0),D(24),
+        52,0,1,0,D(5),D(0),D(2),
+        25,0,2,0, 0,0,0,0,D(18), 0,0,4,0,D(4),
+        22,0,1,0, 1,0, 0,0,1,0,2,0};
+    CHECK(!j19_dp2_init(&ctx,64,64));
+    CHECK(decode(packet,sizeof packet,96,0x142,3)==J19_DP2_UNSUPPORTED);
+    CHECK(!batch(packet,sizeof packet,96,0x142,3) && count==3);
+    for (U i=0;i<3;i++) {
+        j19_dp2_draw *d=&events[i].data.draw;
+        CHECK(d->texture.handle==(i<2?17u:18u));
+        CHECK(j19_stage_mode(&d->triangle.state,&d->texture)==(i<2?J19_TEX_RGB:J19_TEX_RGBA));
+        CHECK(d->texture.address_u==3 && d->texture.address_v==2);
+        CHECK(d->texture.min_filter==2 && d->texture.mag_filter==1);
+        for (U j=0;j<3;j++) {
+            U a=d->vertex_offsets[j];
+            CHECK(!d->triangle.v[j].rhw && (d->triangle.v[j].argb&255)==v[a+12]);
+            CHECK((d->uv[j][0]&255)==v[a+16] && (d->uv[j][1]&255)==v[a+20]);
+        }
+    }
+    CHECK(batch(packet,sizeof packet,95,0x142,3)==J19_DP2_VERTEX_RANGE);
+    CHECK(batch(packet,sizeof packet-1,96,0x142,3)==J19_DP2_TRUNCATED);
+    packet[16]=4;
+    CHECK(batch(packet,sizeof packet,96,0x142,3)==J19_DP2_UNSUPPORTED);
+    packet[16]=3; packet[46]=1; packet[48]=4;
+    CHECK(batch(packet,sizeof packet,96,0x142,3)==J19_DP2_UNSUPPORTED);
     CHECK(!j19_dp2_init(&ctx,64,64));
 }
 
@@ -482,7 +515,7 @@ int main(void)
     CHECK(!decode(NULL,0,0,0x42,0));
     CHECK(j19_dp2_decode(legacy,72,NULL,128,0x42,out,3,&count,&offset)==J19_DP2_ARGUMENT);
     CHECK(j19_dp2_decode(legacy,72,v,128,0x42,out,UINT_MAX,&count,&offset)==J19_DP2_ARGUMENT);
-    test_indexed(); test_indexed_topology(); test_fixed_shader();
+    test_indexed(); test_indexed_topology(); test_fixed_shader(); test_texture_stage();
     test_context();
     test_clear();
     test_topology();

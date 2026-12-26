@@ -87,7 +87,8 @@ HRESULT j19_dispatch(j19_device *d,j19_surface *dst,j19_surface *src,
 HRESULT j19_ready(j19_device *d, j19_surface *s, BOOL wait)
 {
     if (!d || d->lost || !d->enabled) return DDERR_SURFACELOST;
-    if (!d->writing || (s && d->writing!=s && d->reading!=s)) return DD_OK;
+    if (!d->writing || (s && d->writing!=s && d->reading!=s &&
+        !(d->sampled&(1u<<(unsigned)(s-d->surfaces))))) return DD_OK;
     /* Each blocking sample must bound its own wait. Never spin in a DDI.
      * At most one post per retired job, at most one complete batch here. */
     for (unsigned i=0;i<J19_FLOW_LIMIT;i++) {
@@ -113,6 +114,14 @@ HRESULT j19_ready(j19_device *d, j19_surface *s, BOOL wait)
 }
 
 #define OFFSCREEN (DDSCAPS_OFFSCREENPLAIN|DDSCAPS_VIDEOMEMORY)
+#define GPU3D (DDSCAPS_3DDEVICE|DDSCAPS_TEXTURE)
+_Static_assert(J19_SURFACES<=32,"slot mask");
+/* Called only on bounded dimensions and 64-byte-aligned pitches. */
+static unsigned footprint(unsigned pitch,unsigned height,unsigned caps)
+{
+    if (caps&GPU3D) height=(height+1)&~1u;
+    return pitch*height+((caps&DDSCAPS_TEXTURE)?64:0);
+}
 static HRESULT describe(j19_device *d, const DDSURFACEDESC *desc, unsigned *pitch)
 {
     DWORD required=DDSD_CAPS|DDSD_WIDTH|DDSD_HEIGHT, caps, allowed=OFFSCREEN|DDSCAPS_LOCALVIDMEM;
@@ -120,17 +129,20 @@ static HRESULT describe(j19_device *d, const DDSURFACEDESC *desc, unsigned *pitc
     if (!desc || desc->dwSize!=sizeof *desc || (desc->dwFlags&required)!=required)
         return DDERR_INVALIDPARAMS;
     caps=desc->ddsCaps.dwCaps;
-    if (j19_d3d_available(d)) allowed|=DDSCAPS_3DDEVICE;
-    if ((caps&OFFSCREEN)!=OFFSCREEN || (caps&~allowed) ||
+    if (j19_d3d_available(d)) allowed|=GPU3D;
+    if (!(caps&DDSCAPS_VIDEOMEMORY) || (caps&~allowed) ||
+        (!(caps&DDSCAPS_OFFSCREENPLAIN)==!(caps&DDSCAPS_TEXTURE)) ||
         (desc->dwFlags&~(required|DDSD_PIXELFORMAT|DDSD_PITCH))) return DDERR_UNSUPPORTED;
     if ((desc->dwFlags&DDSD_PIXELFORMAT) && !native_format(d,&desc->ddpfPixelFormat,0) &&
-        !((caps&DDSCAPS_3DDEVICE) && native_format(d,&desc->ddpfPixelFormat,1)))
+        !((caps&GPU3D) && native_format(d,&desc->ddpfPixelFormat,1)))
         return DDERR_INVALIDPIXELFORMAT;
     if (!desc->dwWidth || !desc->dwHeight || desc->dwWidth>32704/d->bpp ||
-        desc->dwHeight>32767) return DDERR_INVALIDPARAMS;
+        desc->dwHeight>32767 || ((caps&GPU3D) && desc->dwHeight>16384))
+        return DDERR_INVALIDPARAMS;
     *pitch=(desc->dwWidth*d->bpp+63)&~63u;
     if ((desc->dwFlags&DDSD_PITCH) && desc->lPitch!=(LONG)*pitch) return DDERR_INVALIDPARAMS;
-    if (desc->dwHeight+((caps&DDSCAPS_3DDEVICE)?(desc->dwHeight&1):0)>(d->budget-d->used)/ *pitch) return DDERR_OUTOFVIDEOMEMORY;
+    if (footprint(*pitch,desc->dwHeight,caps)>d->budget-d->used)
+        return DDERR_OUTOFVIDEOMEMORY;
     return DD_OK;
 }
 
@@ -175,7 +187,7 @@ static DWORD APIENTRY create(DD_CREATESURFACEDATA *p)
     s->image.height=desc->dwHeight;
     s->image.pitch=pitch;
     s->image.format=fmt(d);
-    s->bytes=pitch*(desc->dwHeight+((s->caps&DDSCAPS_3DDEVICE)?(desc->dwHeight&1):0));
+    s->bytes=footprint(pitch,desc->dwHeight,s->caps);
     if (!d->ops->allocate(d,s)) {
         j19_zero(s,sizeof *s);
         return HANDLED(p,DDERR_OUTOFVIDEOMEMORY);
@@ -211,6 +223,7 @@ static DWORD APIENTRY destroy(DD_DESTROYSURFACEDATA *p)
     if (s->locked || s->refs) return HANDLED(p,DDERR_SURFACEBUSY);
     hr=j19_ready(d,s,TRUE);
     if (hr!=DD_OK) return HANDLED(p,hr);
+    j19_d3d_forget(d,s);
     s->local->dwReserved1=s->global->dwReserved1=0;
     s->global->fpVidMem=0;
     d->used-=s->bytes;
@@ -351,7 +364,10 @@ BOOL APIENTRY DrvGetDirectDrawInfo(DHPDEV p,DD_HALINFO *h,DWORD *heaps,
     h->ddCaps.dwVidMemTotal=d->budget;
     h->ddCaps.dwVidMemFree=d->budget-d->used;
     h->ddCaps.dwRops[0xcc/32]=1u<<(0xcc%32);
-    if (j19_d3d_available(d)) j19_d3d_info(h);
+    if (j19_d3d_available(d)) {
+        h->vmiData.dwTextureAlign=64;
+        j19_d3d_info(h);
+    }
     return TRUE;
 }
 

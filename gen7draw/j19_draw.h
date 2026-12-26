@@ -35,4 +35,12 @@ enum j19_draw_status {
 int j19_draw_encode(const j19_dp2_triangle *triangle,
                     const j19_draw_region *region,
                     j19_draw_fragment *out, j19_u32 capacity_bytes);
+/* Extra two words are a third VF element (R32G32_FLOAT). */
+enum { J19_TEX_STRIDE=24, J19_TEX_WORDS=19, J19_TEX_BYTES=3*J19_TEX_STRIDE };
+typedef struct {
+    j19_u32 dw[J19_TEX_WORDS];
+    unsigned char vertices[J19_TEX_BYTES];
+} j19_textured_fragment;
+int j19_draw_textured(const j19_dp2_draw *, const j19_draw_region *,
+                      j19_textured_fragment *, j19_u32 capacity_bytes);
 #endif

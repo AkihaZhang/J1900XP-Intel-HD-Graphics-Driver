@@ -69,13 +69,18 @@ def unpack(structs, e, data):
     assert not word & ~used, (name, 'reserved bits', hex(word & ~used))
     return values
 
-def decode(tables, data):
+def decode(tables, data, textured=False):
     structs, commands = tables
     assert len(data)==12288
     result = {}
     for off, name in STATES.items():
         e = structs[name]
         result[name]=[unpack(structs,e,data[off:off+4*int(e.get('length'))])]
+    if textured:
+        for off,name in [(0x84,'BINDING_TABLE_STATE'),(0x700,'RENDER_SURFACE_STATE'),
+                         (0x740,'SAMPLER_STATE')]:
+            e=structs[name]
+            result.setdefault(name,[]).append(unpack(structs,e,data[off:off+4*int(e.get('length'))]))
     cursor = 4096
     while cursor < 8192:
         word = int.from_bytes(data[cursor:cursor+4],'little')
@@ -92,8 +97,8 @@ def decode(tables, data):
     return result
 
 
-def validate(tables,data):
-    decoded = decode(tables,data)
+def validate(tables,data,textured=False):
+    decoded = decode(tables,data,textured)
     def check(name, key, value, idx=0):
         if name not in decoded:
             name='3DSTATE_'+name
@@ -127,9 +132,28 @@ def validate(tables,data):
     check('SBE','Vertex URB Entry Read Offset',1)
     check('WM','Barycentric Interpolation Mode',1)
     check('VERTEX_BUFFERS','Buffer Starting Address',base+0x600)
-    check('VERTEX_BUFFERS','End Address',base+0x62f)
-    check('VERTEX_ELEMENTS','Source Element Offset',[0,12])
-    check('VERTEX_ELEMENTS','Source Element Format',[64,199])
+    check('VERTEX_BUFFERS','End Address',base+(0x647 if textured else 0x62f))
+    check('VERTEX_BUFFERS','Buffer Pitch',24 if textured else 16)
+    check('VERTEX_ELEMENTS','Source Element Offset',[0,12,16] if textured else [0,12])
+    check('VERTEX_ELEMENTS','Source Element Format',[64,199,133] if textured else [64,199])
+    check('PS','Sampler Count',int(textured))
+    check('PS','Binding Table Entry Count',1+textured)
+    check('SBE','Number of SF Output Attributes',1+textured)
+    check('VS','Vertex URB Entry Read Length',1+textured)
+    check('SAMPLER_STATE_POINTERS_PS','Pointer to PS Sampler State',0x740 if textured else 0)
+    if textured:
+        check('BINDING_TABLE_STATE','Surface State Pointer',0x700,1)
+        check('RENDER_SURFACE_STATE','Surface Base Address',0x116000,1)
+        check('RENDER_SURFACE_STATE','Surface Format',192,1)
+        check('RENDER_SURFACE_STATE','Width',14,1)
+        check('RENDER_SURFACE_STATE','Height',62,1)
+        check('RENDER_SURFACE_STATE','Surface Pitch',63,1)
+        check('SAMPLER_STATE','Min Mode Filter',1)
+        check('SAMPLER_STATE','Mag Mode Filter',0)
+        check('SAMPLER_STATE','TCX Address Control Mode',2)
+        check('SAMPLER_STATE','TCY Address Control Mode',1)
+        check('SAMPLER_STATE','Mip Mode Filter',0)
+        check('SAMPLER_STATE','Non-normalized Coordinate Enable',0)
     check('3DPRIMITIVE','Primitive Topology Type',4)
     check('3DPRIMITIVE','Vertex Count Per Instance',3)
     check('3DPRIMITIVE','Instance Count',1)
@@ -139,11 +163,11 @@ def validate(tables,data):
     check('PIPE_CONTROL','Post Sync Operation',1,-1)
     check('PIPE_CONTROL','Address',0x101000,-1)
     check('PIPE_CONTROL','Immediate Data',(77<<32)|2,-1)
-    return sum(map(len,decoded.values()))-len(STATES)
+    return sum(map(len,decoded.values()))-len(STATES)-3*textured
 
 if __name__=='__main__':
-    if not __debug__ or len(sys.argv)!=3:
-        sys.exit("python tests/check_genxml.py /path/to/gen7.xml build/engine.fixture")
+    if not __debug__ or len(sys.argv) not in (3,4):
+        sys.exit("python tests/check_genxml.py /path/to/gen7.xml build/engine.fixture [build/texture.fixture]")
     tables=index_xml(sys.argv[1])
     data=Path(sys.argv[2]).read_bytes()
     count=validate(tables,data)
@@ -158,3 +182,16 @@ if __name__=='__main__':
             continue
         sys.exit(f"accepted altered packet at {byte}")
     print(f'PASS: Mesa Gen7 XML, {count} commands, {len(STATES)} indirect states and 6 negative controls')
+
+    if len(sys.argv)==4:
+        tex=Path(sys.argv[3]).read_bytes()
+        count=validate(tables,tex,True)
+        for byte,bit in [(0x85,1),(0x704,32),(0x740+3*4,64),(0x741,64)]:
+            bad=bytearray(tex)
+            bad[byte]^=bit
+            try:
+                validate(tables,bad,True)
+            except AssertionError:
+                continue
+            sys.exit(f"accepted altered texture state at {byte}")
+        print(f'PASS: Mesa Gen7 XML, {count} commands, {len(STATES)+3} indirect states and 4 texture controls')

@@ -10,6 +10,7 @@
 typedef unsigned int j19_u32;
 #define J19_XYZ_DIFFUSE    0x042u
 #define J19_XYZRHW_DIFFUSE 0x044u
+#define J19_XYZ_DIFFUSE_TEX1 0x142u
 
 #define J19_HAS_ZENABLE     1u
 #define J19_HAS_CULLMODE    2u
@@ -83,6 +84,30 @@ typedef struct j19_dp2_transforms {
     j19_u32 world[16], view[16], projection[16];
 } j19_dp2_transforms;
 
+/* One fixed-function stage. handle is a per-DD-local runtime cookie, never
+ * an address or GGTT slot. Only the resource owner can resolve it. */
+typedef struct j19_dp2_texture {
+    j19_u32 handle, color, arg1, arg2, alpha, alpha1, alpha2;
+    j19_u32 address_u, address_v, min_filter, mag_filter;
+} j19_dp2_texture;
+enum j19_stage { J19_STAGE_INVALID, J19_DIFFUSE, J19_TEX_RGB, J19_TEX_RGBA };
+static inline unsigned j19_stage_mode(const j19_dp2_state *s,const j19_dp2_texture *t)
+{
+    if (!t->handle) {
+        if (t->alpha && (t->alpha!=2 || t->alpha1>2)) return J19_STAGE_INVALID;
+        return (s->known & (J19_HAS_SELECTARG1|J19_HAS_DIFFUSE)) ==
+               (J19_HAS_SELECTARG1|J19_HAS_DIFFUSE) ? J19_DIFFUSE : J19_STAGE_INVALID;
+    }
+    /* MODULATE, with DIFFUSE == CURRENT on stage zero. No argument
+     * modifiers, third inputs, mipmaps or programmable operations. */
+    if (t->color!=4 || t->arg1!=2 || t->arg2>1 || t->alpha1!=2 ||
+        !t->address_u || t->address_u>3 || !t->address_v || t->address_v>3 ||
+        !t->min_filter || t->min_filter>2 || !t->mag_filter || t->mag_filter>2)
+        return J19_STAGE_INVALID;
+    if (t->alpha==2) return J19_TEX_RGB;
+    return t->alpha==4 && t->alpha2<=1 ? J19_TEX_RGBA : J19_STAGE_INVALID;
+}
+
 typedef struct j19_dp2_context {
     j19_u32 width, height, stream_stride;
     j19_u32 shader_fvf; /* 0 = supplied by caller, UINT_MAX = explicitly unbound */
@@ -90,6 +115,7 @@ typedef struct j19_dp2_context {
     j19_dp2_state state;
     j19_dp2_extra extra;
     j19_dp2_transforms transforms;
+    j19_dp2_texture texture;
 } j19_dp2_context;
 
 typedef struct j19_dp2_draw {
@@ -99,6 +125,8 @@ typedef struct j19_dp2_draw {
     j19_u32 vertex_offsets[3]; /* source byte offsets */
     j19_u32 edge_flags;        /* D3DTRIFLAG_EDGEENABLE1/2/3 */
     j19_dp2_transforms transforms; /* independent snapshot, vertices unchanged */
+    j19_dp2_texture texture;
+    j19_u32 uv[3][2]; /* little-endian IEEE-754 bits, TEX1 only */
 } j19_dp2_draw;
 
 typedef struct j19_dp2_clear {

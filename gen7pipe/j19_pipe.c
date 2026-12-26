@@ -4,7 +4,10 @@
 typedef unsigned U;
 _Static_assert(sizeof diffuse_vs==17*16 && sizeof diffuse_ps==5*16,"EU lengths");
 _Static_assert(J19_VS+sizeof diffuse_vs<=J19_PS && J19_PS+sizeof diffuse_ps<=J19_VB &&
-               J19_VB+J19_DRAW_VERTEX_BYTES<=4096,"state page overflow");
+               sizeof modulate_vs==sizeof diffuse_vs && sizeof modulate_ps==12*16 &&
+               sizeof modulate_rgb_ps==sizeof modulate_ps && J19_PS+sizeof modulate_ps<=J19_VB &&
+               J19_VB+J19_TEX_BYTES<=J19_TEXTURE && J19_TEXTURE+32<=J19_SAMPLER &&
+               J19_SAMPLER+64<=4096,"state page overflow");
 
 static void words(U *dst,const U *source,U n)
 {
@@ -20,7 +23,7 @@ static void columns(U *out,const U *m)
     /* DP4 of a D3D row vector with each column, two columns per GRF. */
     for (U r=0;r<4;r++) for (U c=0;c<4;c++) out[4*c+r]=m[4*r+c];
 }
-static int settings(const j19_dp2_draw *d,U *blend,U *mask)
+static int settings(const j19_dp2_draw *d,U *blend,U *mask,U stage)
 {
     static const U factors[]={0,17,1,2,18,3,19,4,20,5,21};
     const j19_dp2_state *s=&d->triangle.state;
@@ -30,7 +33,8 @@ static int settings(const j19_dp2_draw *d,U *blend,U *mask)
     U op=e->known&J19_HAS_BLENDOP ? e->blendop : 1;
     U color=e->known&J19_HAS_COLORWRITEENABLE ? e->colorwriteenable : 15;
     U enable=e->known&J19_HAS_ALPHABLENDENABLE ? e->alphablendenable : 0;
-    if (d->triangle.fvf!=J19_XYZ_DIFFUSE || s->known!=31 || s->lighting || s->zenable ||
+    if (!stage || d->triangle.fvf!=(stage==J19_DIFFUSE ? J19_XYZ_DIFFUSE : J19_XYZ_DIFFUSE_TEX1) ||
+        (s->known & ~31u) || (s->known&7)!=7 || s->lighting || s->zenable ||
         s->cullmode<1 || s->cullmode>3 || (e->known&~511u) ||
         ((e->known&J19_HAS_FILLMODE) && e->fillmode!=3) ||
         ((e->known&J19_HAS_SHADEMODE) && e->shademode!=1 && e->shademode!=2) ||
@@ -46,24 +50,63 @@ static int settings(const j19_dp2_draw *d,U *blend,U *mask)
     return 1;
 }
 
-int j19_pipe_encode(const j19_gtt_arena *a,const j19_dd_surface *rt,
-                    j19_gtt_handle page,U mode,const j19_dp2_draw *d,
-                    j19_pipe_fragment *out,U bytes)
+/* VLV volume 5, pp.108-109. Linear 32 bpp, 4x2 alignment and
+ * one extra cache line after the bottom. No implicit use of guard space. */
+static int texture_address(const j19_gtt_arena *a,const j19_texture *t,
+                           const j19_dd_surface *rt,j19_gtt_handle page,U *addr)
+{
+    const j19_dd_surface *s=&t->image;
+    j19_gtt_region r;
+    if (!s->width || !s->height || s->width>16384 || s->height>16384 ||
+        s->pitch<s->width*4 || s->pitch>65536 || (s->pitch&63) || t->alpha>1 ||
+        s->format!=J19_BLT_LINEAR_XRGB8888 || s->handle.slot==rt->handle.slot ||
+        s->handle.slot==page.slot || j19_gtt_describe(a,s->handle,&r) || !r.gpu_base ||
+        s->pitch*((s->height+1)&~1u)+64>r.requested_bytes) return 0;
+    *addr=r.gpu_base;
+    return 1;
+}
+static void sampler(U *p,const j19_texture *t,U address,const j19_dp2_texture *tex)
+{
+    const j19_dd_surface *s=&t->image;
+    U *surface=p+J19_TEXTURE/4,*unit=p+J19_SAMPLER/4;
+    U min=tex->min_filter-1,mag=tex->mag_filter-1;
+    p[33]=J19_TEXTURE; /* BT[1] */
+    surface[0]=(1u<<29)|((t->alpha?192u:233u)<<18); /* BGRA/BGRX, linear */
+    surface[1]=address;
+    surface[2]=((s->height-1)<<16)|(s->width-1);
+    surface[3]=s->pitch-1;
+    surface[5]=1u<<16;
+    /* Normalized UV. One level, DX9, wrap/mirror/clamp, no mip filter.
+     * Rounding enabled only for dimensions using a linear filter. */
+    unit[0]=(1u<<29)|(min<<14)|(mag<<17);
+    unit[3]=2u|((tex->address_v-1)<<3)|((tex->address_u-1)<<6)|
+        (min*0x2a000u)|(mag*0x54000u);
+}
+
+int j19_pipe_with_texture(const j19_gtt_arena *a,const j19_dd_surface *rt,
+                          const j19_texture *tex,j19_gtt_handle page,U mode,
+                          const j19_dp2_draw *d,j19_pipe_fragment *out,U bytes)
 {
     j19_gtt_region state;
     j19_draw_region vb;
-    j19_draw_fragment draw;
+    union { j19_draw_fragment flat; j19_textured_fragment uv; } draw;
     j19_target_fragment target;
-    U blend,mask,*p,*cmd,cull;
-    if (!a || !rt || !d || !out || bytes<sizeof *out ||
+    U blend,mask,*p,*cmd,cull,address=0,stage;
+    if (!d) return 0;
+    stage=j19_stage_mode(&d->triangle.state,&d->texture);
+    if (!a || !rt || !out || bytes<sizeof *out ||
         (mode!=J19_CONSTANT_RELATIVE && mode!=J19_CONSTANT_ABSOLUTE) ||
-        rt->format!=J19_BLT_LINEAR_XRGB8888 || !settings(d,&blend,&mask) ||
+        rt->format!=J19_BLT_LINEAR_XRGB8888 || !settings(d,&blend,&mask,stage) ||
+        (tex!=0)!=(stage!=J19_DIFFUSE) ||
         j19_gtt_describe(a,page,&state) ||
         !j19_target_encode(a,rt->handle,page,rt->width,rt->height,rt->pitch,
                            &d->viewport,&target,sizeof target)) return 0;
     vb.gpu_base=state.gpu_base; vb.mapped_bytes=state.mapped_bytes;
     vb.gtt_bytes=state.gtt_bytes; vb.byte_offset=J19_VB;
-    if (j19_draw_encode(&d->triangle,&vb,&draw,sizeof draw)) return 0;
+    if (tex) {
+        if (!texture_address(a,tex,rt,page,&address) ||
+            j19_draw_textured(d,&vb,&draw.uv,sizeof draw.uv)) return 0;
+    } else if (j19_draw_encode(&d->triangle,&vb,&draw.flat,sizeof draw.flat)) return 0;
 
     /* Nothing above this point modifies out. All reserved fields are zero. */
     p=out->page; cmd=out->dw; out->base=state.gpu_base;
@@ -74,9 +117,16 @@ int j19_pipe_encode(const j19_gtt_arena *a,const j19_dd_surface *rt,
     columns(p+J19_MATRIX/4,d->transforms.world);
     columns(p+J19_MATRIX/4+16,d->transforms.view);
     columns(p+J19_MATRIX/4+32,d->transforms.projection);
-    words(p+J19_VS/4,diffuse_vs,sizeof diffuse_vs/4);
-    words(p+J19_PS/4,diffuse_ps,sizeof diffuse_ps/4);
-    for (U i=0;i<J19_DRAW_VERTEX_BYTES;i++) ((unsigned char *)p)[J19_VB+i]=draw.vertices[i];
+    if (tex) {
+        sampler(p,tex,address,&d->texture);
+        words(p+J19_VS/4,modulate_vs,sizeof modulate_vs/4);
+        words(p+J19_PS/4,stage==J19_TEX_RGB?modulate_rgb_ps:modulate_ps,sizeof modulate_ps/4);
+        for (U i=0;i<J19_TEX_BYTES;i++) ((unsigned char *)p)[J19_VB+i]=draw.uv.vertices[i];
+    } else {
+        words(p+J19_VS/4,diffuse_vs,sizeof diffuse_vs/4);
+        words(p+J19_PS/4,diffuse_ps,sizeof diffuse_ps/4);
+        for (U i=0;i<J19_DRAW_VERTEX_BYTES;i++) ((unsigned char *)p)[J19_VB+i]=draw.flat.vertices[i];
+    }
 
     /* Full page is the dynamic, surface and instruction base. Vertex
      * addresses remain absolute. Upper-left sample location is DX9. */
@@ -89,7 +139,7 @@ int j19_pipe_encode(const j19_gtt_arena *a,const j19_dd_surface *rt,
     cmd[24]=0x78150005; cmd[25]=6; /* CONSTANT_VS buffer 0, 6 x 32 B */
     cmd[27]=(mode==J19_CONSTANT_ABSOLUTE ? state.gpu_base : 0u)|J19_MATRIX|1u;
     cmd[31]=0x78100004; cmd[32]=J19_VS;
-    cmd[35]=(1u<<20)|(1u<<11); /* payload starts at g1, read two float4s */
+    cmd[35]=(1u<<20)|((tex?2u:1u)<<11); /* g1, 32 or 64 bytes of VF payload */
     cmd[36]=(15u<<25)|1;      /* 16 VS threads, cache on */
     /* CW front winding. D3DCULL_NONE/CW/CCW => NONE/FRONT/BACK. */
     cull=d->triangle.state.cullmode;
@@ -99,14 +149,23 @@ int j19_pipe_encode(const j19_gtt_arena *a,const j19_dd_surface *rt,
     cmd[41]=0x78130005; cmd[42]=(1u<<12)|2; /* SF D32, viewport on */
     cmd[43]=(cull<<29)|(128u<<18)|(1u<<11); /* line width 1, scissor */
     cmd[44]=(1u<<11)|8;
-    cmd[48]=0x781f000c; /* SBE: skip 32-byte VUE header, one varying */
-    cmd[49]=(1u<<22)|(1u<<11)|(1u<<4);
+    cmd[48]=0x781f000c; /* SBE: skip 32-byte VUE header, one or two varyings */
+    cmd[49]=((tex?2u:1u)<<22)|(1u<<11)|(1u<<4);
     if ((d->extra.known&J19_HAS_SHADEMODE) && d->extra.shademode==1) cmd[59]=1;
     cmd[62]=0x78140001; cmd[63]=(1u<<29)|(1u<<11); /* WM perspective pixel */
     cmd[64]=1u<<31;
-    cmd[65]=0x78200006; cmd[66]=J19_PS; cmd[67]=1u<<18; /* 1 BT entry */
+    cmd[65]=0x78200006; cmd[66]=J19_PS; cmd[67]=tex?((1u<<27)|(2u<<18)):(1u<<18);
     cmd[69]=(31u<<24)|(1u<<10)|1;  /* 32 PS threads, attributes, SIMD8 */
     cmd[70]=4u<<16; /* g0/1 header, g2/3 barycentrics, g4/5 setup */
-    words(cmd+73,draw.dw,J19_DRAW_DWORDS);
+    if (tex) words(cmd+73,draw.uv.dw,J19_TEX_WORDS);
+    else words(cmd+73,draw.flat.dw,J19_DRAW_DWORDS);
+    out->count=tex?J19_PIPE_WORDS:J19_PIPE_DIFFUSE;
     return 1;
+}
+
+int j19_pipe_encode(const j19_gtt_arena *a,const j19_dd_surface *rt,
+                    j19_gtt_handle page,U mode,const j19_dp2_draw *d,
+                    j19_pipe_fragment *out,U bytes)
+{
+    return j19_pipe_with_texture(a,rt,0,page,mode,d,out,bytes);
 }

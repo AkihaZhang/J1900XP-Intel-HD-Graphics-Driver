@@ -51,7 +51,7 @@ enum { PREFIX=10+1+10+5+6+10+8+28+18+27+15+16,
 _Static_assert(PREFIX+BODY+SUFFIX<=J19_BATCH_WORDS,"batch capacity");
 static void compose(j19_batch *b,const j19_job *job)
 {
-    U *p=b->dw,base=b->pipe.base,limit=base+4096;
+    U *p=b->dw,base=b->pipe.base,limit=base+4096,body=b->pipe.count-6;
     const U *v=b->pipe.dw;
     zero(p,J19_BATCH_WORDS);
     /* Write flush must complete BEFORE read invalidation, which happens
@@ -80,7 +80,8 @@ static void compose(j19_batch *b,const j19_job *job)
     p[3]=1; p=packet(p,0x78170005,0);
     /* Binding tables and samplers after a base change. PS BT in v[6]. */
     for (U i=0;i<4;i++) p=packet(p,0x78260000+(i<<16),0);
-    for (U i=0;i<5;i++) p=packet(p,0x782b0000+(i<<16),0);
+    for (U i=0;i<4;i++) p=packet(p,0x782b0000+(i<<16),0);
+    p=packet(p,0x782f0000,b->pipe.count==J19_PIPE_WORDS ? J19_SAMPLER : 0);
     p=packet(p,0x781b0005,0); /* HS */
     p=packet(p,0x781c0002,0); /* TE */
     p=packet(p,0x781d0004,0); /* DS */
@@ -94,7 +95,7 @@ static void compose(j19_batch *b,const j19_job *job)
     p=packet(p,0x78060001,1u<<25);
     p=packet(p,0x78070001,1u<<25);
     p=packet(p,0x78040001,0);
-    copy(p,v+6,BODY); p+=BODY;
+    copy(p,v+6,body); p+=body;
     p[2]=job->address; p[3]=job->serial; p[4]=job->epoch;
     p=packet(p,PC,CS_STALL|GLOBAL|FLUSH|WRITE_QW);
     *p++=0x05000000;
@@ -102,13 +103,14 @@ static void compose(j19_batch *b,const j19_job *job)
 }
 int j19_engine_render(const j19_gtt_arena *a,const j19_dd_surface *rt,
                       j19_gtt_handle storage,j19_gtt_handle status,U mode,U urb_kb,U seq,
-                      const j19_dp2_draw *draw,j19_batch *b,j19_job *job)
+                      const j19_dp2_draw *draw,const j19_texture *tex,j19_batch *b,j19_job *job)
 {
     j19_gtt_region g,s;
     if (!seq || !b || !job || urb_kb<16 || storage.slot==status.slot ||
         !grants(a,rt,status,&g) || j19_gtt_describe(a,storage,&s) ||
         s.requested_bytes<J19_DRAW_STORAGE || s.writable ||
-        !j19_pipe_encode(a,rt,storage,mode,draw,&b->pipe,sizeof b->pipe)) return 0;
+        (tex && tex->image.handle.slot==status.slot) ||
+        !j19_pipe_with_texture(a,rt,tex,storage,mode,draw,&b->pipe,sizeof b->pipe)) return 0;
     job->engine=J19_RCS; job->address=g.gpu_base;
     job->serial=seq; job->epoch=a->epoch; job->length=2;
     job->ring[0]=0x18800000; /* MI_BATCH_BUFFER_START, GGTT */
@@ -126,7 +128,8 @@ int j19_engine_image(const j19_gtt_arena *a,j19_gtt_handle storage,const j19_bat
         s.writable || b->pipe.base!=s.gpu_base || job->engine!=J19_RCS ||
         job->epoch!=a->epoch || !job->serial || job->length!=2 ||
         job->ring[0]!=0x18800000 || job->ring[1]!=s.gpu_base+4096 ||
-        b->count!=PREFIX+BODY+SUFFIX || b->dw[b->count-1]!=0x05000000 ||
+        (b->pipe.count!=J19_PIPE_WORDS && b->pipe.count!=J19_PIPE_DIFFUSE) ||
+        b->count!=PREFIX+b->pipe.count-6+SUFFIX || b->dw[b->count-1]!=0x05000000 ||
         b->dw[b->count-2]!=job->epoch || b->dw[b->count-3]!=job->serial ||
         b->dw[b->count-4]!=job->address) return 0;
     copy(out,b->pipe.page,1024);
