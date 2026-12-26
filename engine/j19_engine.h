@@ -5,7 +5,7 @@
 /* Typed workload, never an IOCTL. The only writer is the driver. All
  * residency, access and ordering guarantees belong to a serialized owner.
  * No ring addresses, PTEs or MMIO are written here. */
-enum { J19_RCS=1, J19_BCS=2, J19_INLINE=12, J19_BATCH_WORDS=256,
+enum { J19_RCS=1, J19_BCS=2, J19_INLINE=14, J19_BATCH_WORDS=256,
        J19_DRAW_PAGES=3, J19_DRAW_STORAGE=J19_DRAW_PAGES*4096 };
 typedef struct j19_job {
     unsigned engine, address, serial, epoch, length;
@@ -27,6 +27,9 @@ int j19_engine_render(const j19_gtt_arena *,const j19_dd_surface *,
 int j19_engine_blt(const j19_gtt_arena *,const j19_dd_surface *,const j19_dd_rect *,
                    const j19_dd_surface *,const j19_dd_rect *,unsigned color,
                    j19_gtt_handle status,unsigned serial,j19_job *);
+int j19_engine_blt_op(const j19_gtt_arena *,unsigned,const j19_dd_surface *,const j19_dd_rect *,
+                      const j19_dd_surface *,const j19_dd_rect *,unsigned,
+                      j19_gtt_handle,unsigned,j19_job *);
 
 /* Transcribe only typed, previously accepted private state. Requires a
  * CPU-only scratch buffer. Does not publish to a device. */

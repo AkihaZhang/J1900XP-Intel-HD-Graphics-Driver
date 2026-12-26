@@ -93,7 +93,7 @@ int j19_port_post(j19_port *p,const j19_flow *q,const j19_post *post)
     ix=job->engine-1;
     const j19_cursor *r=p->cursor+ix;
     if (post->count!=job->length || post->start!=r->tail ||
-        (!ix ? post->count!=2 : (post->count!=10 && post->count!=12)))
+        (!ix ? post->count!=2 : (post->count!=10 && post->count!=12 && post->count!=14)))
         return fail(p,J19_PORT_ORDER);
     bytes=4*post->count;
     pad=SIZE-post->start;

@@ -17,6 +17,7 @@ typedef struct {
     j19_dd_surface image;
     unsigned offset, bytes;        /* process aperture offset, NOT a pointer */
     unsigned serial, owner, caps, alpha, locked, refs;
+    unsigned key_valid, source_key;
     DD_DIRECTDRAW_GLOBAL *dd;
     DD_SURFACE_LOCAL *local;
     DD_SURFACE_GLOBAL *global;

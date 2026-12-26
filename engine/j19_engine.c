@@ -28,11 +28,18 @@ int j19_engine_blt(const j19_gtt_arena *a,const j19_dd_surface *dst,const j19_dd
                    const j19_dd_surface *src,const j19_dd_rect *from,U color,
                    j19_gtt_handle status,U seq,j19_job *job)
 {
+    return j19_engine_blt_op(a,src?J19_DD_COPY:J19_DD_FILL,dst,to,src,from,color,status,seq,job);
+}
+int j19_engine_blt_op(const j19_gtt_arena *a,U op,const j19_dd_surface *dst,const j19_dd_rect *to,
+                      const j19_dd_surface *src,const j19_dd_rect *from,U color,
+                      j19_gtt_handle status,U seq,j19_job *job)
+{
     j19_gtt_region g;
-    U cmd[J19_BLT_COPY_DWORDS],n;
+    U cmd[J19_BLT_KEY_DWORDS],n;
+    _Static_assert(J19_BLT_KEY_DWORDS+4<=J19_INLINE,"BLT and flush capacity");
     if (!seq || !job || !grants(a,dst,status,&g) || (src && src->handle.slot==status.slot))
         return 0;
-    n=j19_dd_encode(a,src?J19_DD_COPY:J19_DD_FILL,dst,to,src,from,color,cmd,J19_BLT_COPY_DWORDS);
+    n=j19_dd_encode(a,op,dst,to,src,from,color,cmd,J19_BLT_KEY_DWORDS);
     if (!n) return 0;
     job->engine=J19_BCS; job->address=g.gpu_base+64;
     job->serial=seq; job->epoch=a->epoch; job->length=n+4;

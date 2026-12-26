@@ -53,6 +53,21 @@ static void reject_both(const j19_blt_surface *fb, j19_blt_rect dst)
 
 static void reject_invalid(void)
 {
+    word keyed[10];
+    memset(keyed,0x5a,sizeof keyed);
+    for (word n=0;n<10;n++) CHECK(!j19_blt_key(&hd,dot,&hd,0,0,0,keyed,n));
+    CHECK(!j19_blt_key(&hd,dot,&hd,0,0,0x01000000,keyed,10));
+    CHECK(!j19_blt_key(&hd,dot,&hd,1920,0,0,keyed,10));
+    for (word n=0;n<10;n++) CHECK(keyed[n]==0x5a5a5a5a);
+    CHECK(j19_blt_key(&hd,dot,&hd,10,1,0xff00ff,keyed,10)==10);
+    CHECK(keyed[0]==0x5cf20008 && keyed[1]==0x03cc1e00 &&
+          keyed[5]==0x1000a && keyed[8]==0xff00ff && keyed[9]==keyed[8]);
+    j19_blt_surface rgb=hd;
+    rgb.format=J19_BLT_LINEAR_RGB565;
+    CHECK(!j19_blt_key(&rgb,dot,&rgb,0,0,0x10000,keyed,10));
+    CHECK(j19_blt_key(&rgb,dot,&rgb,0,0,0xf81f,keyed,10)==10);
+    CHECK(keyed[0]==0x5cc20008 && keyed[1]==0x01cc1e00 &&
+          keyed[8]==0xf81f && keyed[9]==keyed[8]);
     word out[8], before[8];
     j19_blt_surface fb;
     const j19_blt_rect bad[] = {

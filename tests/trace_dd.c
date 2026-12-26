@@ -4,7 +4,7 @@
 static j19_gtt_arena a;
 static unsigned epoch;
 unsigned __stdcall encode_dd(unsigned bytes,unsigned index,const j19_dd_rect *to,
-                              const j19_dd_rect *from,unsigned color,unsigned *out)
+                              const j19_dd_rect *from,unsigned color,unsigned keyed,unsigned *out)
 {
     j19_dd_surface surface[2];
     unsigned i,n=0,steps=0;
@@ -21,8 +21,8 @@ unsigned __stdcall encode_dd(unsigned bytes,unsigned index,const j19_dd_rect *to
         if (j19_gtt_pin(&a,s->handle)) goto done;
         steps++;
     }
-    n=j19_dd_encode(&a,from ? J19_DD_COPY : J19_DD_FILL,&surface[index],to,
-                    from ? &surface[0] : 0,from,color,out,8);
+    n=j19_dd_encode(&a,keyed?J19_DD_KEY:from?J19_DD_COPY:J19_DD_FILL,&surface[index],to,
+                    from ? &surface[0] : 0,from,color,out,10);
 done:
     while (steps) {
         --steps;

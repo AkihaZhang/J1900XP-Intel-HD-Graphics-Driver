@@ -63,11 +63,11 @@ for src in ['dp2/j19_dp2.c','gen7/j19_blt.c','gen7draw/j19_draw.c',
     obj = out/(Path(src).stem+'.o')
     run(cc,*kernel,'-c',src,'-o',obj)
     refs=subprocess.check_output([tools/'llvm-nm','--undefined-only',obj],text=True)
-    expected={'_j19_blt_copy','_j19_blt_fill','_j19_blt_transfer'} if src.startswith('submit/') else set()
+    expected={'_j19_blt_copy','_j19_blt_fill','_j19_blt_transfer','_j19_blt_key'} if src.startswith('submit/') else set()
     if src.endswith('/j19_target.c'): expected={'_j19_gtt_describe'}
     if src.startswith('gen7pipe/'): expected={'_j19_draw_encode','_j19_draw_textured','_j19_gtt_describe','_j19_target_encode'}
     if src.startswith('ddraw/'):
-        expected={'_j19_gtt_describe','_j19_blt_fill','_j19_blt_copy','_j19_blt_transfer'}
+        expected={'_j19_gtt_describe','_j19_blt_fill','_j19_blt_copy','_j19_blt_transfer','_j19_blt_key'}
     assert {line.split()[-1] for line in refs.splitlines()} == expected, refs
     print(obj, 'offline module, checked references')
 
@@ -113,7 +113,7 @@ with pefile.PE(str(out/'trace.pe')) as test:
 
 run(cc,*kernel,'-c','tests/trace_dd.c','-o',out/'trace_dd.o')
 run(tools/'lld-link','/dll','/subsystem:native,5.01','/machine:x86','/nodefaultlib',
-    '/entry:encode_dd@24','/release','/base:0x180000','/timestamp:0','/out:build/trace_dd.pe',
+    '/entry:encode_dd@28','/release','/base:0x180000','/timestamp:0','/out:build/trace_dd.pe',
     *[out/(name+'.o') for name in ('trace_dd','j19_gtt','j19_blt','j19_dd')])
 with pefile.PE(str(out/'trace_dd.pe')) as test:
     assert not hasattr(test,'DIRECTORY_ENTRY_IMPORT')

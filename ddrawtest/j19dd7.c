@@ -6,14 +6,14 @@
 #include <ddraw.h>
 #include <stdarg.h>
 #define REPORT_BASE "j19dd7"
-#define REPORT_TITLE "J19DD7 v1 / XP SP2 or SP3 x86 / target 8086:0F31 / DirectDraw 7 hardware only"
+#define REPORT_TITLE "J19DD7 v2 / XP SP2 or SP3 x86 / target 8086:0F31 / DirectDraw 7 hardware only"
 #include "../d3dtest/diagnostic.h"
 
 typedef HRESULT (WINAPI *CreateDD)(GUID *,void **,REFIID,IUnknown *);
 static const GUID dd7={0x15e65ec0,0x3b9c,0x11d2,{0xb9,0x2f,0x00,0x60,0x97,0x97,0xea,0x5b}};
 static void wipe(void *p, DWORD n) { BYTE *b=p; while(n--) *b++=0; }
 static BOOL blt(IDirectDrawSurface7 *dst, RECT *area, IDirectDrawSurface7 *src,
-                RECT *from, DWORD color) {
+                RECT *from, DWORD color, DWORD flags) {
     DDBLTFX fx;
     HRESULT hr;
     DWORD start=GetTickCount();
@@ -21,11 +21,11 @@ static BOOL blt(IDirectDrawSurface7 *dst, RECT *area, IDirectDrawSurface7 *src,
     fx.dwSize=sizeof fx; fx.dwFillColor=color;
     for (unsigned i=0;i<128;i++) {
         hr=IDirectDrawSurface7_Blt(dst,area,src,from,
-             DDBLT_DONOTWAIT|(src ? 0 : DDBLT_COLORFILL),src ? NULL : &fx);
+             DDBLT_DONOTWAIT|(src ? flags : DDBLT_COLORFILL),src ? NULL : &fx);
         if (hr!=DDERR_WASSTILLDRAWING || GetTickCount()-start>=1000) break;
         Sleep(1);
     }
-    return checked(src ? "Blt video copy" : "Blt color fill",hr);
+    return checked(flags?"Blt source key":src?"Blt video copy":"Blt color fill",hr);
 }
 
 static BOOL readback(IDirectDrawSurface7 *s, DWORD bpp, DWORD mask, DWORD fg, DWORD bg) {
@@ -76,7 +76,7 @@ static int test(IDirectDraw7 *dd) {
     line("  adapter=%04lX:%04lX driver=%s",id.dwVendorId,id.dwDeviceId,driver);
     hw.dwSize=sizeof hw;
     REQUIRE("GetCaps",IDirectDraw7_GetCaps(dd,&hw,NULL));
-    line("  hw_caps=0x%08lX",hw.dwCaps);
+    line("  hw_caps=0x%08lX key_caps=0x%08lX",hw.dwCaps,hw.dwCKeyCaps);
     if ((hw.dwCaps&(DDCAPS_NOHARDWARE|DDCAPS_BLT|DDCAPS_BLTCOLORFILL))!=
         (DDCAPS_BLT|DDCAPS_BLTCOLORFILL)) goto done;
     for (unsigned i=0;i<2;i++) {
@@ -100,9 +100,22 @@ static int test(IDirectDraw7 *dd) {
         bpp=f->dwRGBBitCount/8;
     }
     DWORD fg=bpp==2 ? 0x07e0 : 0xff00, bg=bpp==2 ? 0xf81f : 0xff00ff;
-    pass=blt(surface[0],NULL,NULL,NULL,0) && blt(surface[0],&src,NULL,NULL,fg) &&
-         blt(surface[1],NULL,NULL,NULL,bg) && blt(surface[1],&dst,surface[0],&src,0) &&
+    DDCOLORKEY key={bpp==2?31u:255u,bpp==2?31u:255u};
+    pass=blt(surface[0],NULL,NULL,NULL,key.dwColorSpaceLowValue,0) &&
+         blt(surface[0],&src,NULL,NULL,fg,0) &&
+         blt(surface[1],NULL,NULL,NULL,bg,0) && blt(surface[1],&dst,surface[0],&src,0,0) &&
          readback(surface[1],bpp,fg|bg,fg,bg);
+    line("  plain_copy=%s",pass?"PASS":"INCOMPLETE");
+    if (pass && (hw.dwCaps&DDCAPS_COLORKEY) && (hw.dwCKeyCaps&DDCKEYCAPS_SRCBLT)) {
+        /* Repeat over a larger area including a nonzero blue key border.
+         * A no-op and an opaque copy now fail for different pixels. */
+        RECT from={0,0,40,32},to={9,6,49,38};
+        pass=checked("SetColorKey",IDirectDrawSurface7_SetColorKey(surface[0],DDCKEY_SRCBLT,&key)) &&
+             blt(surface[1],NULL,NULL,NULL,bg,0) &&
+             blt(surface[1],&to,surface[0],&from,0,DDBLT_KEYSRC) &&
+             readback(surface[1],bpp,fg|bg,fg,bg);
+        line("  source_key=%s",pass?"PASS":"INCOMPLETE");
+    } else line("  source_key=SKIPPED");
 done:
     for (unsigned i=0;i<2;i++) if (surface[i]) IDirectDrawSurface7_Release(surface[i]);
     line("  dd7_readback=%s target=%u suspect=%u",pass ? "PASS" : "INCOMPLETE",target,suspect_runtime);

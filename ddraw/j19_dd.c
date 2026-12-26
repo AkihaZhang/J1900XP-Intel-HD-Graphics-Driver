@@ -23,12 +23,14 @@ unsigned j19_dd_encode(const j19_gtt_arena *a,unsigned op,
     r.x=to->left; r.y=to->top; r.width=to->right-r.x; r.height=to->bottom-r.y;
     if (op==J19_DD_FILL && !src && !from)
         return j19_blt_fill(&d,r,color,out,count);
-    if (op!=J19_DD_COPY || color || !resolve(a,src,from,0,&s) ||
+    if ((op!=J19_DD_KEY && (op!=J19_DD_COPY || color)) || !resolve(a,src,from,0,&s) ||
         from->right-from->left!=r.width || from->bottom-from->top!=r.height) return 0;
     if (s.gpu_base==d.gpu_base) {
         if (d.width!=s.width || d.height!=s.height || d.pitch_bytes!=s.pitch_bytes ||
             d.format!=s.format) return 0;
+        if (op==J19_DD_KEY) return j19_blt_key(&d,r,&d,from->left,from->top,color,out,count);
         return j19_blt_copy(&d,r,from->left,from->top,out,count);
     }
+    if (op==J19_DD_KEY) return j19_blt_key(&d,r,&s,from->left,from->top,color,out,count);
     return j19_blt_transfer(&d,r,&s,from->left,from->top,out,count);
 }

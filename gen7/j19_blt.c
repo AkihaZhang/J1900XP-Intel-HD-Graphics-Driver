@@ -1,10 +1,14 @@
-/* Intel Valleyview PRM Vol. 2b pp. 574-575, 626-628, Vol. 9 pp. 30-33.
+/* Intel Valleyview PRM Vol. 2b pp. 574-575, 626-631, Vol. 9 pp. 30-33.
  * Each success encodes one XY command, not an executable batch. */
 #include "j19_blt.h"
 
 #define CLIENT_2D          (2u << 29)
 #define XY_COLOR_BLT       (0x50u << 22)
 #define XY_SRC_COPY_BLT    (0x53u << 22)
+#define XY_SRC_CHROMA_BLT  (0x73u << 22)
+/* Command DW0[19:17], value 001 from BR00 (VLV PRM Vol. 2d p.29).
+ * Generic BR00 bit positions do not describe the XY packet. */
+#define KEY_SOURCE_RGB     (1u << 17)
 #define WRITE_ALPHA_RGB    (3u << 20)
 #define DEPTH_32           (3u << 24)
 #define ROP_PATCOPY        (0xf0u << 16)
@@ -109,4 +113,17 @@ j19_blt_u32 j19_blt_transfer(const j19_blt_surface *fb, j19_blt_rect dst,
 {
     if (fb==src) return 0;
     return copy_packet(fb,dst,src,sx,sy,out,capacity_dwords);
+}
+
+j19_blt_u32 j19_blt_key(const j19_blt_surface *fb,j19_blt_rect dst,
+                        const j19_blt_surface *src,j19_blt_u32 sx,j19_blt_u32 sy,
+                        j19_blt_u32 key,j19_blt_u32 *out,j19_blt_u32 cap)
+{
+    if (!fb || cap<J19_BLT_KEY_DWORDS ||
+        key>(fb->format==J19_BLT_LINEAR_RGB565?0xffffu:0xffffffu) ||
+        !copy_packet(fb,dst,src,sx,sy,out,cap)) return 0;
+    out[0]=CLIENT_2D|XY_SRC_CHROMA_BLT|KEY_SOURCE_RGB|
+           (fb->format==J19_BLT_LINEAR_RGB565?0u:WRITE_ALPHA_RGB)|(J19_BLT_KEY_DWORDS-2);
+    out[8]=out[9]=key;
+    return J19_BLT_KEY_DWORDS;
 }

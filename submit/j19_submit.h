@@ -38,6 +38,8 @@ int j19_submit_copy(j19_queue *q, j19_blt_rect dst, j19_word sx, j19_word sy,
 int j19_submit_set_source(j19_queue *q, const j19_blt_surface *source);
 int j19_submit_transfer(j19_queue *q, j19_blt_rect dst, j19_word sx, j19_word sy,
                         j19_word now_ms, j19_fence *out);
+int j19_submit_key(j19_queue *,j19_blt_rect,j19_word sx,j19_word sy,
+                   j19_word key,j19_word external,j19_word now_ms,j19_fence *);
 int j19_submit_poll(j19_queue *q, j19_fence fence, j19_word now_ms);
 /* Execute at most one entry into private CPU scratch. pitch * height bytes
  * must fit in pixel_bytes. Never pass video memory or a user address. */

@@ -127,6 +127,12 @@ static unsigned footprint(unsigned pitch,unsigned height,unsigned caps)
     if (caps&GPU3D) height=(height+1)&~1u;
     return pitch*height+((caps&DDSCAPS_TEXTURE)?64:0);
 }
+static BOOL valid_key(j19_device *d,const DDCOLORKEY *key)
+{
+    return key->dwColorSpaceLowValue==key->dwColorSpaceHighValue &&
+        key->dwColorSpaceLowValue<=(d->bpp==2?0xffffu:0xffffffu);
+}
+
 static HRESULT describe(j19_device *d, const DDSURFACEDESC *desc, unsigned *pitch)
 {
     DWORD required=DDSD_CAPS|DDSD_WIDTH|DDSD_HEIGHT, caps, allowed=OFFSCREEN|DDSCAPS_LOCALVIDMEM;
@@ -137,7 +143,10 @@ static HRESULT describe(j19_device *d, const DDSURFACEDESC *desc, unsigned *pitc
     if (j19_d3d_available(d)) allowed|=GPU3D;
     if (!(caps&DDSCAPS_VIDEOMEMORY) || (caps&~allowed) ||
         (!(caps&DDSCAPS_OFFSCREENPLAIN)==!(caps&DDSCAPS_TEXTURE)) ||
-        (desc->dwFlags&~(required|DDSD_PIXELFORMAT|DDSD_PITCH))) return DDERR_UNSUPPORTED;
+        (desc->dwFlags&~(required|DDSD_PIXELFORMAT|DDSD_PITCH|DDSD_CKSRCBLT)))
+        return DDERR_UNSUPPORTED;
+    if ((desc->dwFlags&DDSD_CKSRCBLT) &&
+        ((caps&GPU3D) || !valid_key(d,&desc->ddckCKSrcBlt))) return DDERR_UNSUPPORTED;
     if ((desc->dwFlags&DDSD_PIXELFORMAT) && !native_format(d,&desc->ddpfPixelFormat,0) &&
         !((caps&GPU3D) && native_format(d,&desc->ddpfPixelFormat,1)))
         return DDERR_INVALIDPIXELFORMAT;
@@ -230,6 +239,10 @@ static DWORD allocate_object(DD_CREATESURFACEDATA *p,BOOL buffer)
         s->image.height=desc->dwHeight;
         s->image.pitch=pitch;
         s->image.format=fmt(d);
+        if (desc->dwFlags&DDSD_CKSRCBLT) {
+            s->source_key=desc->ddckCKSrcBlt.dwColorSpaceLowValue;
+            s->key_valid=1;
+        }
         s->bytes=footprint(pitch,desc->dwHeight,s->caps);
     }
     if (!d->ops->allocate(d,s)) {
@@ -353,12 +366,30 @@ static DD_D3DBUFCALLBACKS buffers={
     sizeof buffers,0x1f,can_buffer,create_buffer,destroy_buffer,lock_buffer,unlock_buffer
 };
 
+static DWORD APIENTRY set_key(DD_SETCOLORKEYDATA *p)
+{
+    if (!p) return 0;
+    j19_device *d=active(p->lpDD);
+    j19_surface *s=j19_lookup(d,p->lpDD,p->lpDDSurface);
+    if (!s) return HANDLED(p,DDERR_SURFACELOST);
+    if (s->buffer_kind) return HANDLED(p,DDERR_INVALIDOBJECT);
+    if (s->locked) return HANDLED(p,DDERR_SURFACEBUSY);
+    /* Only single-color RGB source keys. The high member is unused for
+     * DDCKEY_SRCBLT without DDCKEY_COLORSPACE. Snapshot at Blt time. */
+    if ((s->caps&GPU3D) || p->dwFlags!=DDCKEY_SRCBLT ||
+        p->ckNew.dwColorSpaceLowValue>(d->bpp==2?0xffffu:0xffffffu))
+        return HANDLED(p,DDERR_UNSUPPORTED);
+    s->source_key=p->ckNew.dwColorSpaceLowValue;
+    s->key_valid=1;
+    return HANDLED(p,DD_OK);
+}
+
 static DWORD APIENTRY blt(DD_BLTDATA *p)
 {
     j19_device *d;
     j19_surface *dst, *src=NULL;
     j19_dd_rect to, from;
-    unsigned color=0, flags;
+    unsigned color=0, flags,op=J19_DD_FILL;
     j19_job job;
     HRESULT hr;
     if (!p) return 0;
@@ -372,11 +403,24 @@ static DWORD APIENTRY blt(DD_BLTDATA *p)
     if (!area(dst,&p->rDest,&to)) return HANDLED(p,DDERR_INVALIDRECT);
     if (flags==DDBLT_COLORFILL && !p->lpDDSrcSurface) {
         color=p->bltFX.dwFillColor;
-    } else if (flags==DDBLT_ROP && p->bltFX.dwROP==SRCCOPY && p->lpDDSrcSurface) {
+    } else if ((flags&~(DDBLT_KEYSRC|DDBLT_KEYSRCOVERRIDE))==DDBLT_ROP &&
+               p->bltFX.dwROP==SRCCOPY && p->lpDDSrcSurface) {
         src=j19_lookup(d,p->lpDD,p->lpDDSrcSurface);
         if (!src) return HANDLED(p,DDERR_SURFACELOST);
         if (src->buffer_kind) return HANDLED(p,DDERR_INVALIDOBJECT);
         if (src->alpha!=dst->alpha) return HANDLED(p,DDERR_INVALIDPIXELFORMAT);
+        op=J19_DD_COPY;
+        if (flags!=DDBLT_ROP) {
+            if ((src->caps|dst->caps)&GPU3D) return HANDLED(p,DDERR_UNSUPPORTED);
+            if (flags==(DDBLT_ROP|DDBLT_KEYSRC)) {
+                if (!src->key_valid) return HANDLED(p,DDERR_COLORKEYNOTSET);
+                color=src->source_key;
+            } else if (flags==(DDBLT_ROP|DDBLT_KEYSRCOVERRIDE) &&
+                       valid_key(d,&p->bltFX.ddckSrcColorkey)) {
+                color=p->bltFX.ddckSrcColorkey.dwColorSpaceLowValue;
+            } else return HANDLED(p,DDERR_UNSUPPORTED);
+            op=J19_DD_KEY;
+        }
         if (!area(src,&p->rSrc,&from)) return HANDLED(p,DDERR_INVALIDRECT);
         if (from.right-from.left!=to.right-to.left || from.bottom-from.top!=to.bottom-to.top)
             return HANDLED(p,DDERR_UNSUPPORTED);
@@ -385,7 +429,7 @@ static DWORD APIENTRY blt(DD_BLTDATA *p)
     hr=j19_ready(d,NULL,(p->dwFlags&DDBLT_WAIT)!=0);
     if (hr!=DD_OK) return HANDLED(p,hr);
     if (d->submitted==UINT_MAX) return HANDLED(p,DDERR_OUTOFMEMORY);
-    if (!j19_engine_blt(d->arena,&dst->image,&to,src?&src->image:NULL,src?&from:NULL,
+    if (!j19_engine_blt_op(d->arena,op,&dst->image,&to,src?&src->image:NULL,src?&from:NULL,
                         color,d->status,d->submitted+1,&job)) return HANDLED(p,DDERR_INVALIDPARAMS);
     hr=d->ops->blt(d,dst,src,&job);
     if (hr==DD_OK) {
@@ -428,7 +472,8 @@ BOOL APIENTRY DrvGetDirectDrawInfo(DHPDEV p,DD_HALINFO *h,DWORD *heaps,
     h->vmiData.dwOffscreenAlign=64;
     format(d,&h->vmiData.ddpfDisplay,0);
     h->ddCaps.dwSize=sizeof h->ddCaps;
-    h->ddCaps.dwCaps=DDCAPS_BLT|DDCAPS_BLTCOLORFILL;
+    h->ddCaps.dwCaps=DDCAPS_BLT|DDCAPS_BLTCOLORFILL|DDCAPS_COLORKEY;
+    h->ddCaps.dwCKeyCaps=DDCKEYCAPS_SRCBLT;
     h->ddCaps.ddsCaps.dwCaps=OFFSCREEN|DDSCAPS_LOCALVIDMEM;
     h->ddCaps.dwVidMemTotal=d->budget;
     h->ddCaps.dwVidMemFree=d->budget-d->used;
@@ -450,9 +495,9 @@ BOOL APIENTRY DrvEnableDirectDraw(DHPDEV p,DD_CALLBACKS *dd,
     j19_zero(dd,sizeof *dd); j19_zero(s,sizeof *s); j19_zero(pal,sizeof *pal);
     dd->dwSize=sizeof *dd; dd->dwFlags=0x22;
     dd->CanCreateSurface=can_create; dd->CreateSurface=create;
-    s->dwSize=sizeof *s; s->dwFlags=0x139;
+    s->dwSize=sizeof *s; s->dwFlags=0x179;
     s->DestroySurface=destroy; s->Lock=lock; s->Unlock=unlock;
-    s->Blt=blt; s->GetBltStatus=status;
+    s->Blt=blt; s->SetColorKey=set_key; s->GetBltStatus=status;
     pal->dwSize=sizeof *pal;
     d->enabled=TRUE;
     return TRUE;

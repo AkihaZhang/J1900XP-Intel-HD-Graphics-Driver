@@ -14,6 +14,7 @@ typedef unsigned int j19_blt_u32;
 #define J19_BLT_LINEAR_RGB565 16u
 #define J19_BLT_FILL_DWORDS 6u
 #define J19_BLT_COPY_DWORDS 8u
+#define J19_BLT_KEY_DWORDS 10u
 
 /* The caller MUST own the pinned, non-aliased surface and verify that the
  * blitter's address space resolves the whole mapping to that surface only.
@@ -49,4 +50,9 @@ j19_blt_u32 j19_blt_transfer(const j19_blt_surface *fb, j19_blt_rect dst,
                              const j19_blt_surface *src, j19_blt_u32 sx,
                              j19_blt_u32 sy, j19_blt_u32 *out,
                              j19_blt_u32 capacity_dwords);
+/* One exact RGB source key. X is ignored on XRGB. Identical surface
+ * pointers select an overlapping self-copy, otherwise grants are distinct. */
+j19_blt_u32 j19_blt_key(const j19_blt_surface *,j19_blt_rect,
+                        const j19_blt_surface *,j19_blt_u32,j19_blt_u32,
+                        j19_blt_u32,j19_blt_u32 *,j19_blt_u32);
 #endif

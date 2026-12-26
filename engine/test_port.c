@@ -36,7 +36,7 @@ static int attach(void)
     return j19_port_open(&p,&bus_ops,&m,&arena,status,channels,&q);
 }
 
-static void stage(U engine,U now)
+static void stage_blt(U engine,U now,U keyed)
 {
     /* One private, structurally valid fixture. No blit or render execution. */
     j19_job j={0};
@@ -49,6 +49,14 @@ static void stage(U engine,U now)
         j.length=2;
         j.ring[0]=0x18800000;
         j.ring[1]=0x190000;
+    } else if (keyed) {
+        j.length=14;
+        j.ring[0]=0x5cf20008; j.ring[1]=0x03cc0100;
+        j.ring[3]=0x400040; j.ring[4]=0x1b0000;
+        j.ring[6]=0x100; j.ring[7]=0x1c0000;
+        j.ring[8]=j.ring[9]=0x00ff00ff;
+        j.ring[10]=0x13004002; j.ring[11]=j.address|4;
+        j.ring[12]=j.serial; j.ring[13]=j.epoch;
     } else {
         j.length=10;
         j.ring[0]=0x54300004; j.ring[1]=0x03f00100;
@@ -58,6 +66,7 @@ static void stage(U engine,U now)
     }
     CHECK(!j19_flow_start(&q,list,1,now,&post));
 }
+static void stage(U engine,U now) { stage_blt(engine,now,0); }
 
 static void latched(void)
 {
@@ -200,7 +209,7 @@ static void wrap_and_receipts(void)
     for (U i=0;i<40000;i++) {
         U ix=(i%3)!=2,engine=ix+1;
         U start=m.tail[ix],n=q.next,now=UINT_MAX-16+13*i;
-        stage(engine,now);
+        stage_blt(engine,now,i&1);
         U tail=post.tail;
         if (tail<start) ++wraps[ix];
         CHECK(j19_port_post(&p,&q,&post));

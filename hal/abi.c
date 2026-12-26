@@ -17,6 +17,13 @@ _Static_assert(sizeof(DD_CANCREATESURFACEDATA) == 20, "size_DD_CANCREATESURFACED
 _Static_assert(sizeof(DD_LOCKDATA) == 48, "size_DD_LOCKDATA");
 _Static_assert(sizeof(DD_UNLOCKDATA) == 16, "size_DD_UNLOCKDATA");
 _Static_assert(sizeof(DD_BLTDATA) == 212, "size_DD_BLTDATA");
+_Static_assert(sizeof(DD_SETCOLORKEYDATA)==28,"size_DD_SETCOLORKEYDATA");
+_Static_assert(offsetof(DD_SETCOLORKEYDATA,ckNew)==12,"offset_ckNew");
+_Static_assert(offsetof(DD_SETCOLORKEYDATA,ddRVal)==20,"offset_key_result");
+_Static_assert(offsetof(DD_SURFACECALLBACKS,SetColorKey)==32,"offset_SetColorKey");
+_Static_assert(offsetof(DDNTCORECAPS,dwCKeyCaps)==12,"offset_dwCKeyCaps");
+_Static_assert(offsetof(DDBLTFX,ddckSrcColorkey)==92,"offset_key_override");
+_Static_assert(offsetof(DDSURFACEDESC,ddckCKSrcBlt)==64,"offset_key_create");
 _Static_assert(sizeof(DD_GETBLTSTATUSDATA) == 20, "size_DD_GETBLTSTATUSDATA");
 _Static_assert(sizeof(DD_DESTROYSURFACEDATA) == 16, "size_DD_DESTROYSURFACEDATA");
 _Static_assert(sizeof(D3DNTHAL_CONTEXTCREATEDATA) == 24, "size_D3DNTHAL_CONTEXTCREATEDATA");

@@ -3,7 +3,7 @@
 #include "j19_submit.h"
 #include <stdint.h>
 
-enum operation { JOB_FILL = 1, JOB_COPY, JOB_TRANSFER };
+enum operation { JOB_FILL = 1, JOB_COPY, JOB_TRANSFER, JOB_KEY_SELF, JOB_KEY_OTHER };
 
 #define PAGE_BYTES 4096u
 #define KEEP_FREE 16u  /* keep one cache line free, including when wrapping */
@@ -13,7 +13,7 @@ enum operation { JOB_FILL = 1, JOB_COPY, JOB_TRANSFER };
 #define GGTT (1u << 2)
 #define FLUSH_WORDS 4u
 #define MIN_JOB (J19_BLT_FILL_DWORDS + FLUSH_WORDS)
-#define MAX_JOB (J19_BLT_COPY_DWORDS + FLUSH_WORDS)
+#define MAX_JOB (J19_BLT_KEY_DWORDS + FLUSH_WORDS)
 _Static_assert(sizeof(j19_word) * J19_RING_WORDS == PAGE_BYTES, "ring size");
 _Static_assert((MIN_JOB | MAX_JOB) % 2u == 0, "tail must be QWord aligned");
 
@@ -148,7 +148,7 @@ int j19_submit_set_source(j19_queue *q, const j19_blt_surface *source)
     return J19_Q_OK;
 }
 
-/* Private entry point, only the three typed wrappers below can insert work.
+/* Private entry point, only the typed wrappers below can insert work.
  * Calculate the full cost before modifying ring storage or sequence state. */
 static int enqueue(j19_queue *q, enum operation kind, const j19_word *cmd,
                    j19_word len, j19_word now, j19_fence *out)
@@ -217,6 +217,17 @@ int j19_submit_transfer(j19_queue *q, j19_blt_rect dst, j19_word sx, j19_word sy
     return enqueue(q, JOB_TRANSFER, cmd, len, now_ms, out);
 }
 
+int j19_submit_key(j19_queue *q,j19_blt_rect dst,j19_word sx,j19_word sy,
+                   j19_word key,j19_word external,j19_word now_ms,j19_fence *out)
+{
+    j19_word cmd[J19_BLT_KEY_DWORDS],len;
+    int result=check_queue(q,now_ms);
+    if (result) return result;
+    if (external>1 || (external && !q->source_bound)) return J19_Q_BAD;
+    len=j19_blt_key(&q->fb,dst,external?&q->source:&q->fb,sx,sy,key,cmd,J19_BLT_KEY_DWORDS);
+    return enqueue(q,external?JOB_KEY_OTHER:JOB_KEY_SELF,cmd,len,now_ms,out);
+}
+
 /* Check boundaries before reading even one padded or wrapped packet. */
 static int next_job(const j19_queue *q, j19_word *start, j19_word *len)
 {
@@ -231,7 +242,7 @@ static int next_job(const j19_queue *q, j19_word *start, j19_word *len)
         at = 0;
     }
     n = (q->ring[at] & 0xffu) + 2u + FLUSH_WORDS;
-    if ((n != MIN_JOB && n != MAX_JOB) || pad >= n ||
+    if ((n != MIN_JOB && n != J19_BLT_COPY_DWORDS+FLUSH_WORDS && n != MAX_JOB) || pad >= n ||
         at + n > J19_RING_WORDS || pad + n > used)
         return 0;
     if ((used == pad + n) != (q->sent == q->completed + 1) ||
@@ -265,7 +276,7 @@ static int cpu_buffer(const j19_queue *q, const j19_blt_surface *fb,
 static int decode(const j19_queue *q, j19_word at, j19_word len, j19_blt_rect *d)
 {
     const j19_word *cmd = q->ring + at;
-    j19_word expect[J19_BLT_COPY_DWORDS], written, i;
+    j19_word expect[J19_BLT_KEY_DWORDS], written, i;
     j19_word x2 = cmd[3] & 65535u, y2 = cmd[3] >> 16;
     j19_word sx = cmd[5] & 65535u, sy = cmd[5] >> 16;
     d->x = cmd[2] & 65535u;
@@ -286,6 +297,13 @@ static int decode(const j19_queue *q, j19_word at, j19_word len, j19_blt_rect *d
             return 0;
         written = j19_blt_transfer(&q->fb, *d, &q->source, sx, sy, expect, len);
         break;
+    case JOB_KEY_SELF:
+    case JOB_KEY_OTHER: {
+        int external=q->jobs[at/2u]==JOB_KEY_OTHER;
+        if (len!=J19_BLT_KEY_DWORDS || (external && !q->source_bound)) return 0;
+        written=j19_blt_key(&q->fb,*d,external?&q->source:&q->fb,sx,sy,cmd[8],expect,len);
+        break;
+    }
     default:
         return 0;
     }
@@ -307,20 +325,27 @@ static void simulate(const j19_queue *q, j19_word at, j19_blt_rect d,
     const j19_word kind = q->jobs[at / 2u];
     const j19_word bpp = q->fb.format == J19_BLT_LINEAR_RGB565 ? 2u : 4u;
     const j19_word sx = data & 65535u, sy = data >> 16;
-    const j19_word pitch = kind == JOB_TRANSFER ? q->source.pitch_bytes : q->fb.pitch_bytes;
+    const int self=kind==JOB_COPY || kind==JOB_KEY_SELF;
+    const int keyed=kind==JOB_KEY_SELF || kind==JOB_KEY_OTHER;
+    const j19_word pitch = self ? q->fb.pitch_bytes : q->source.pitch_bytes;
     j19_word x, y, b;
-    if (kind == JOB_COPY)
+    if (self)
         src = dst;
     for (y = 0; y < d.height; ++y) {
-        j19_word row = kind == JOB_COPY && sy < d.y ? d.height - 1 - y : y;
+        j19_word row = self && sy < d.y ? d.height - 1 - y : y;
         for (x = 0; x < d.width; ++x) {
-            j19_word col = kind == JOB_COPY && sx < d.x ? d.width - 1 - x : x;
+            j19_word col = self && sx < d.x ? d.width - 1 - x : x;
             j19_word to = (row + d.y)*q->fb.pitch_bytes + (col + d.x)*bpp;
             if (kind == JOB_FILL) {
                 for (b = 0; b < bpp; ++b)
                     dst[to+b] = (unsigned char)(data >> (8u*b));
             } else {
                 j19_word from = (row + sy)*pitch + (col + sx)*bpp;
+                if (keyed) {
+                    j19_word rgb=src[from]|((j19_word)src[from+1]<<8);
+                    if (bpp==4) rgb|=(j19_word)src[from+2]<<16;
+                    if (rgb==q->ring[at+8]) continue;
+                }
                 for (b = 0; b < bpp; ++b)
                     dst[to+b] = src[from+b];
             }
@@ -343,7 +368,8 @@ int j19_submit_step_pair(j19_queue *q, j19_word now_ms,
         return fail(q, J19_Q_CORRUPT);
     if (!cpu_buffer(q, &q->fb, dst_pixels, dst_bytes))
         return J19_Q_BAD;
-    if (src_pixels || src_bytes || q->jobs[at / 2u] == JOB_TRANSFER) {
+    if (src_pixels || src_bytes || q->jobs[at / 2u] == JOB_TRANSFER ||
+        q->jobs[at / 2u]==JOB_KEY_OTHER) {
         if (!q->source_bound || !cpu_buffer(q, &q->source, src_pixels, src_bytes) ||
             !disjoint(dst_pixels, dst_bytes, src_pixels, src_bytes))
             return J19_Q_BAD;

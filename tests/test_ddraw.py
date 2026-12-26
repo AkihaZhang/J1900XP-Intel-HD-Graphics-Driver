@@ -1,4 +1,5 @@
-"""Run j19dd7.exe using emulated DD7 vtables. No OS, HAL or hardware."""
+"""Run x86 j19dd7.exe with emulated DD7 vtables and replay successful
+requests through x86 HAL callbacks. No real runtime, OS or hardware."""
 import struct
 import pefile
 from test_tools import MockXP, API, DEVICE, TARGET, SYSTEM, IMPORTS, PIXELS, FILE
@@ -13,12 +14,14 @@ class DDTest(MockXP):
         super().__init__(pe,case)
         self.create=self.stub("DirectDrawCreateEx",4)
         self.buffers={}
+        self.key=None
         self.encoder=Image('trace_dd.pe')
         self.bpp=2 if case=='rgb565' else 4
         for obj in [API,DEVICE,TARGET]:
             slots=({2:("Release",1),6:("CreateSurface",4),11:("GetCaps",3),
                     20:("Normal",3),27:("Id",3)} if obj==API else
-                   {2:("Release",1),5:("Blt",6),22:("Desc",2),25:("Lock",5),32:("Unlock",2)})
+                   {2:("Release",1),5:("Blt",6),22:("Desc",2),25:("Lock",5),
+                    29:("SetColorKey",3),32:("Unlock",2)})
             for slot,(name,n) in slots.items():
                 self.put(obj+16+slot*4,self.stub(name,n,obj))
 
@@ -52,7 +55,8 @@ class DDTest(MockXP):
             self.put(a[0]+1032,0x8086,0x162 if self.case=="ivy" else 0xf31)
         elif name=="GetCaps":
             assert not a[1]
-            self.put(a[0]+4,0x40 if self.case=="no_fill" else 0x4000040)
+            self.put(a[0]+4,0x40 if self.case=="no_fill" else 0x4000040 if self.case=="no_key" else 0x4400040)
+            self.put(a[0]+12,0x200)
         elif name=="CreateSurface":
             assert struct.unpack('<IIII',self.uc.mem_read(a[0],16))==(124,7,64,64)
             assert self.uc.mem_read(a[0]+104,4)==struct.pack('<I',0x4040)
@@ -66,11 +70,22 @@ class DDTest(MockXP):
             masks=(0xf800,0x7e0,31) if self.bpp==2 else (0xff0000,0xff00,255)
             self.put(a[0]+72,32,64,0,8*self.bpp,*masks)
             self.put(a[0]+104,0x840 if self.case=="sysmem" else 0x4040)
+        elif name=="SetColorKey":
+            assert obj==DEVICE and a[0]==8
+            lo,hi=struct.unpack('<II',self.uc.mem_read(a[1],8))
+            assert lo==hi==(31 if self.bpp==2 else 255)
+            if self.case=='set_key': return 0x80004005
+            self.key=lo
         elif name=="Blt":
-            assert a[3]==0x8000000+(0 if a[1] else 1024)
+            keyed=bool(a[3]&0x8000)
+            assert a[3]==0x8000000+(0x8000 if keyed else 0 if a[1] else 1024)
+            if keyed:
+                assert self.key and a[1]
+                if self.case=='key_busy': return BUSY
             if self.case=="busy" or (self.case=="retry" and self.calls.count("Blt")==1): return BUSY
             l,t,r,b=rect(a[0])
             if a[1]:
+                color=self.key if keyed else 0
                 assert a[1]==DEVICE and obj==TARGET and not a[4]
                 sx,sy,ex,ey=rect(a[2])
                 assert (ex-sx,ey-sy)==(r-l,b-t)
@@ -82,23 +97,27 @@ class DDTest(MockXP):
             e.put(IN,word(l,t,r,b))
             idx=int(obj==TARGET)
             if a[1]: e.put(IN+32,word(sx,sy,ex,ey))
-            n=e.call(e.entry,self.bpp,idx,IN,IN+32 if a[1] else 0,0 if a[1] else color,OUT)
-            assert n==(8 if a[1] else 6)
+            n=e.call(e.entry,self.bpp,idx,IN,IN+32 if a[1] else 0,color,int(keyed),OUT)
+            assert n==(10 if keyed else 8 if a[1] else 6)
             packet=e.get(OUT,n)
             depth=3 if self.bpp==4 else 1
-            assert packet[0]==((0x54c00006 if a[1] else 0x54000004) |
+            assert packet[0]==((0x5cc20008 if keyed else 0x54c00006 if a[1] else 0x54000004) |
                                (0x300000 if self.bpp==4 else 0))
             assert packet[1]==depth<<24 | (0xcc0000 if a[1] else 0xf00000) | (self.bpp+idx)*64
             assert packet[4]==0x101000+idx*(self.bpp+2)*4096
             if a[1]:
-                assert packet[6:]==(self.bpp*64,0x101000)
+                assert packet[6:8]==(self.bpp*64,0x101000)
+                if keyed: assert packet[8:]==(self.key,self.key)
                 sx,sy=packet[5]&65535,packet[5]>>16
             else:
                 color=packet[5]
             l,t,r,b=struct.unpack('<4H',word(*packet[2:4]))
             for y in range(t,b):
                 for x in range(l,r):
-                    self.buffers[obj][y*64+x]=self.buffers[a[1]][(y+sy-t)*64+x+sx-l] if a[1] else color
+                    v=self.buffers[a[1]][(y+sy-t)*64+x+sx-l] if a[1] else color
+                    if keyed and (self.case=='key_noop' or (v==packet[8] and self.case!='key_opaque')):
+                        continue
+                    self.buffers[obj][y*64+x]=v
         elif name=="Lock":
             assert a[0]==a[3]==0 and a[2]==0x4010 and obj==TARGET
             if self.case=="busylock": return BUSY
@@ -117,6 +136,7 @@ class DDTest(MockXP):
         return 0
 
 cases={'pass':0,'rgb565':0,'xp_sp2':0,'retry':0,'ivy':2,'wow64':2,'xp_sp1':2,
+       'no_key':0,'set_key':1,'key_busy':1,'key_opaque':1,'key_noop':1,
        'busy':1,'busylock':1,'no_fill':1,'alloc':1,'sysmem':1,'bad_pitch':1,
        'bad_pixel':1,'unlock':1,'no_hal':3,'no_dll':3}
 with pefile.PE(str(BIN/'j19dd7.exe')) as pe:
@@ -126,11 +146,15 @@ with pefile.PE(str(BIN/'j19dd7.exe')) as pe:
         log=mock.report.decode('ascii')
         assert mock.exit_code==status and not mock.live,(case,mock.exit_code,log)
         assert 'GPU execution=UNVERIFIED' in log and 'PRIVATE' not in log
-        if status==0: assert 'dd7_readback=PASS' in log
+        if status==0:
+            assert 'dd7_readback=PASS' in log
+            assert ('source_key=SKIPPED' if case=='no_key' else 'source_key=PASS') in log
+        if case=='key_opaque': assert 'mismatches=512' in log
+        if case=='key_noop': assert 'mismatches=768' in log
         if case=='bad_pixel': assert 'mismatches=1' in log
         if case in ('bad_pitch','bad_pixel','unlock'): assert mock.calls.count('Unlock')==1
-        if case in ('busy','busylock'): assert mock.calls.count('Sleep')==100
-print('PASS: J19DD7 x86, %d mocked hardware-only API scenarios, no GPU'%len(cases))
+        if case in ('busy','busylock','key_busy'): assert mock.calls.count('Sleep')==100
+print('PASS: J19DD7 x86, %d modeled API scenarios, plain and keyed x86 HAL replay, no GPU'%len(cases))
 
 # Translate a DD7 client's requests into NT callbacks. The XP runtime is
 # modeled here; the DDI functions and validation are actual x86 objects.
@@ -146,7 +170,7 @@ class DriverDD(DDTest):
         def rect(p):
             return struct.unpack('<4i',self.uc.mem_read(p,16)) if p else (0,0,64,64)
         if name=="GetCaps":
-            self.put(a[0]+4,h.get(INFO+84)[0])
+            self.put(a[0]+4,*h.get(INFO+84,3))
             return 0
         if name=="CreateSurface":
             _,flags,height,width=struct.unpack('<4I',self.uc.mem_read(a[0],16))
@@ -159,11 +183,14 @@ class DriverDD(DDTest):
             self.uc.mem_write(a[0]+72,bytes(h.uc.mem_read(g+36,32)))
             self.put(a[0]+104,h.get(surf(idx)+8)[0])
             return 0
+        if name=="SetColorKey":
+            lo,hi=struct.unpack('<II',self.uc.mem_read(a[1],8))
+            assert lo==hi and not h.set_key(idx,lo,a[0])
         if name=="Blt":
             to=rect(a[0])
             if a[1]:
-                assert a[1]==DEVICE and a[3]==0x8000000
-                hr=h.blt(idx,to,0,rect(a[2]))
+                assert a[1]==DEVICE and a[3] in (0x8000000,0x8008000)
+                hr=h.blt(idx,to,0,rect(a[2]),flags=a[3])
             else:
                 assert a[3]==0x8000400
                 color,=struct.unpack('<I',self.uc.mem_read(a[4]+80,4))
@@ -191,7 +218,8 @@ with pefile.PE(str(BIN/'j19dd7.exe')) as pe:
         client=DriverDD(pe,case)
         client.uc.emu_start(client.entry,0,timeout=5000000,count=2000000)
         assert client.exit_code==0 and not client.live
-        assert b'dd7_readback=PASS' in client.report
+        assert b'dd7_readback=PASS' in client.report and b'source_key=PASS' in client.report
+        assert client.calls.count('Unlock')==2
         assert client.hal.stats()[:3]==(0,0,client.calls.count('Blt'))
         client.hal.close()
 print('PASS: x86 DD7 EXE -> modeled runtime -> x86 HAL -> CPU queue -> full readback (no GPU)')

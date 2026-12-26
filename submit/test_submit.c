@@ -260,6 +260,42 @@ static void transfer(void)
     puts("PASS: guarded cross-surface transfers, RGB565 / XRGB, fault and timeout");
 }
 
+static void keyed(void)
+{
+    j19_blt_surface other=fb;
+    j19_fence f;
+    j19_word src[STRIDE*H], saved[STRIDE*H];
+    other.gpu_base+=0x10000;
+    init();
+    CHECK(j19_submit_key(&q,all,0,0,1,1,0,&f)==J19_Q_BAD);
+    OK(j19_submit_set_source(&q,&other));
+    CHECK(j19_submit_key(&q,all,0,0,1,2,0,&f)==J19_Q_BAD);
+    CHECK(j19_submit_key(&q,all,0,0,0x1000000,1,0,&f)==J19_Q_BAD);
+    for (unsigned i=0;i<STRIDE*H;i++) src[i]=(i&1)?0x12345678:0x9999aabb;
+    for (unsigned i=0;i<1600;i++) {
+        unsigned key=(i&1)?0x345678:0x99aabb;
+        memset(pix,0x5a,sizeof pix);
+        OK(j19_submit_key(&q,all,0,0,key,1,i,&f));
+        CHECK(j19_submit_step(&q,i,pix,sizeof pix)==J19_Q_BAD);
+        OK(j19_submit_step_pair(&q,i,pix,sizeof pix,src,sizeof src));
+        for (unsigned k=0;k<STRIDE*H;k++)
+            CHECK(pix[k]==((k%STRIDE>=W || (src[k]&0xffffff)==key)?0x5a5a5a5a:src[k]));
+        OK(j19_submit_poll(&q,f,i));
+    }
+    memcpy(saved,pix,sizeof pix);
+    for (unsigned i=0;i<14;i++) {
+        OK(j19_submit_recover(&q));
+        OK(j19_submit_set_source(&q,&other));
+        OK(j19_submit_key(&q,all,0,0,0x999999,1,0,&f));
+        CHECK(q.ring[0]==0x5cf20008 && q.ring[1]==0x03cc0040 &&
+              q.ring[8]==q.ring[9] && q.ring[10]==0x13004002 && q.tail==14);
+        q.ring[i]^=i==0?0x20000u:0x80000000u;
+        CHECK(j19_submit_step_pair(&q,1,pix,sizeof pix,src,sizeof src)==J19_Q_CORRUPT);
+        CHECK(!memcmp(saved,pix,sizeof pix));
+    }
+    puts("PASS: 1600 wrapped color-key jobs, source and padding checks, 14 rejected mutations");
+}
+
 int main(void)
 {
     validation();
@@ -268,6 +304,7 @@ int main(void)
     corrupt();
     full_and_wrap();
     transfer();
+    keyed();
     stress();
     return 0;
 }

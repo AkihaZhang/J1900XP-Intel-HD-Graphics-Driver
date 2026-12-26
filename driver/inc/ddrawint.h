@@ -57,6 +57,14 @@ typedef struct {
 } DD_CANCREATESURFACEDATA;
 typedef struct {
     DD_DIRECTDRAW_GLOBAL *lpDD;
+    DD_SURFACE_LOCAL *lpDDSurface;
+    DWORD dwFlags;
+    DDCOLORKEY ckNew;
+    HRESULT ddRVal;
+    PVOID unused;
+} DD_SETCOLORKEYDATA;
+typedef struct {
+    DD_DIRECTDRAW_GLOBAL *lpDD;
     DDSURFACEDESC *lpDDSurfaceDesc;
     DD_SURFACE_LOCAL **lplpSList;
     DWORD dwSCnt;
@@ -118,7 +126,8 @@ typedef struct _DD_SURFACECALLBACKS {
     DWORD (APIENTRY *Lock)(DD_LOCKDATA *);
     DWORD (APIENTRY *Unlock)(DD_UNLOCKDATA *);
     DWORD (APIENTRY *Blt)(DD_BLTDATA *);
-    PVOID more[2];
+    DWORD (APIENTRY *SetColorKey)(DD_SETCOLORKEYDATA *);
+    PVOID add_attached;
     DWORD (APIENTRY *GetBltStatus)(DD_GETBLTSTATUSDATA *);
     PVOID remaining[5];
 } DD_SURFACECALLBACKS;
@@ -136,7 +145,7 @@ typedef struct {
     HRESULT ddRVal;
 } DD_GETDRIVERINFODATA;
 typedef struct {
-    DWORD dwSize, dwCaps, dwCaps2, unused[12];
+    DWORD dwSize, dwCaps, dwCaps2, dwCKeyCaps, unused[11];
     DWORD dwVidMemTotal, dwVidMemFree, alignments[8], dwRops[8];
     DDSCAPS ddsCaps;
     DWORD extended[45];

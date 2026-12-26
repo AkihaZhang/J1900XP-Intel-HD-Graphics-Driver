@@ -102,12 +102,17 @@ static HRESULT blt(j19_device *d,j19_surface *dst,j19_surface *src,
     j19_blt_rect r;
     unsigned sx=cmd[5]&65535, sy=cmd[5]>>16;
     if (fault==4) return DDERR_WASSTILLDRAWING;
-    if (n!=(src?8u:6u) || d->writing || !snapshot(d,dst,&b) ||
+    if ((src?(n!=8 && n!=10):n!=6) || d->writing || !snapshot(d,dst,&b) ||
         j19_submit_init(&queue,&b,RING,STATUS,50)) return DDERR_SURFACELOST;
     r.x=cmd[2]&65535; r.y=cmd[2]>>16;
     r.width=(cmd[3]&65535)-r.x; r.height=(cmd[3]>>16)-r.y;
     if (!src) {
         if (j19_submit_fill(&queue,r,cmd[5],now,&fence)) return DDERR_SURFACELOST;
+    } else if (n==10) {
+        if (src!=dst && (!snapshot(d,src,&b) || j19_submit_set_source(&queue,&b)))
+            return DDERR_SURFACELOST;
+        if (j19_submit_key(&queue,r,sx,sy,cmd[8],src!=dst,now,&fence))
+            return DDERR_SURFACELOST;
     } else if (src==dst) {
         if (j19_submit_copy(&queue,r,sx,sy,now,&fence)) return DDERR_SURFACELOST;
     } else if (!snapshot(d,src,&b) || j19_submit_set_source(&queue,&b) ||

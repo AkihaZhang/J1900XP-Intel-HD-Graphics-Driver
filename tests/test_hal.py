@@ -39,13 +39,13 @@ class Hal(Image):
         assert self.get(INFO)[0]==416 and self.get(INFO+416)[0]==0xcdcdcdcd
         assert self.get(INFO+12,3)==(800,600,self.bpp*800)
         assert self.get(INFO+24,4)==(32,64,0,self.bpp*8)
-        assert self.get(INFO+80,2)==(316,0x4000040)
+        assert self.get(INFO+80,4)==(316,0x4400040,0,0x200)
         assert self.get(INFO+180,8)==(0,0,0,0,0,0,4096,0)
         return self.get(INFO+140,2)
     def begin(self):
         assert self.call(self.enable,self.pdev,DD,SURF,PAL)
         assert self.get(DD,2)==(44,0x22)
-        assert self.get(SURF,2)==(64,0x139)
+        assert self.get(SURF,2)==(64,0x179)
         assert self.get(PAL,4)==(16,0,0,0)
         self.s=self.get(SURF,16)
         self.d=self.get(DD,11)
@@ -66,8 +66,11 @@ class Hal(Image):
     def can(self,w=64,h=64,caps=0x4040,different=0,alpha=0):
         self.desc(w,h,caps,alpha)
         return self.request(self.d[7],12,GLOBAL,DESC,different,-1,0)
-    def create(self,i,w=64,h=64,caps=0x4040,alpha=0):
+    def create(self,i,w=64,h=64,caps=0x4040,alpha=0,key=None):
         self.desc(w,h,caps,alpha)
+        if key is not None:
+            self.put(DESC+4,word(self.get(DESC+4)[0]|0x10000))
+            self.put(DESC+64,word(*key))
         l,g=obj(i),obj(i)+64
         self.put(l,word(g,0,caps)+bytes(52))
         self.put(g,bytes(24)+word(h,w)+bytes(44))
@@ -99,9 +102,11 @@ class Hal(Image):
         return hr,address
     def unlock(self,i):
         return self.request(self.s[6],8,GLOBAL,obj(i),-1,0)
+    def set_key(self,i,color,flags=8):
+        return self.request(self.s[8],20,GLOBAL,obj(i),flags,color,0,-1,0)
     def blt(self,i,to,src=None,area=None,color=0,rop=0xcc0020,
-            flags=0x8000000,clipped=0):
-        fx=[100,0,rop]+[0]*17+[color]+[0]*4
+            flags=0x8000000,clipped=0,key=(0,0)):
+        fx=[100,0,rop]+[0]*17+[color,0,0,*key]
         return self.request(self.s[7],152,GLOBAL,obj(i),*to,obj(src) if src is not None else 0,
                             *(area or (0,0,0,0)),flags|(0x400 if src is None else 0x20000),
                             0,*fx,-1,0,clipped,*([0]*12))
@@ -193,6 +198,67 @@ class Callbacks(unittest.TestCase):
                         expected[off:off+b]=(0x9876).to_bytes(b,'little')
             assert h.uc.mem_read(p,len(expected))==expected
             assert not h.unlock(1) and not h.destroy(1)
+            h.close()
+    def test_source_keys(self):
+        for b in (2,4):
+            h=Hal(b)
+            key=0xf81f if b==2 else 0xff00ff
+            out_of_range=0x10000 if b==2 else 0x1000000
+            mask=out_of_range-1
+            assert h.create(0,key=(key,key+1))==UNSUPPORTED
+            assert not h.create(0,17,11,key=(key,key)) and not h.create(1,21,12)
+            assert h.set_key(0,key,9)==h.set_key(0,key,2)==UNSUPPORTED
+            assert h.set_key(0,out_of_range)==UNSUPPORTED
+            assert h.blt(0,(0,0,2,2),1,(0,0,2,2),flags=0x8000)==dd(400)
+            assert h.blt(1,(0,0,2,2),0,(0,0,2,2),flags=0x18000)==UNSUPPORTED
+            for pair in ((key,key+1),(out_of_range,out_of_range)):
+                assert h.blt(1,(0,0,2,2),0,(0,0,2,2),flags=0x10000,key=pair)==UNSUPPORTED
+            def write(i,w,ht):
+                pitch=h.get(obj(i)+76)[0]
+                data=bytearray(b'\xaf'*pitch*ht)
+                for y in range(ht):
+                    for x in range(w):
+                        pos=y*pitch+x*b
+                        pixel=(key if (x+y)%3==0 else (y*w+x+i*500))
+                        if b==4: pixel|=((0x85+7*x+y)&255)<<24
+                        data[pos:pos+b]=pixel.to_bytes(b,'little')
+                hr,p=h.lock(i,flags=0x20)
+                assert not hr and h.set_key(i,key)==LOCKED
+                h.put(p,bytes(data))
+                assert not h.unlock(i)
+                return data,pitch
+            source,sp=write(0,17,11)
+            dest,dp=write(1,21,12)
+            def compare(i,data,pitch,dst,src,k):
+                left,top,right,bottom=dst
+                expected=bytearray(data)
+                for y in range(bottom-top):
+                    for x in range(right-left):
+                        start=(y+src[1])*sp+(x+src[0])*b
+                        pixel=source[start:start+b]
+                        if int.from_bytes(pixel,'little')&mask!=k:
+                            off=(y+top)*pitch+(x+left)*b
+                            expected[off:off+b]=pixel
+                assert not h.step()
+                hr,p=h.lock(i)
+                assert not hr and h.uc.mem_read(p,len(data))==expected
+                assert not h.unlock(i)
+                return expected
+            to,fr=(3,2,18,11),(1,0,16,9)
+            assert not h.blt(1,to,0,fr,flags=0x8000)
+            assert not h.set_key(0,0)
+            dest=compare(1,dest,dp,to,fr,key)
+            assert not h.blt(1,to,0,fr,flags=0x10000,key=(key,key))
+            compare(1,dest,dp,to,fr,key)
+            # An overlapping copy reads the unmodified source. Override
+            # leaves the previously stored zero key in force.
+            to,fr=(1,2,17,11),(0,0,16,9)
+            assert not h.blt(0,to,0,fr,flags=0x8000)
+            source=compare(0,source,sp,to,fr,0)
+            assert not h.blt(0,fr,0,to,flags=0x10000,key=(key,key))
+            compare(0,source,sp,fr,to,key)
+            assert not h.destroy(0) and not h.create(0,17,11)
+            assert h.blt(1,to,0,fr,flags=0x8000)==dd(400)
             h.close()
     def test_disable_after_grant_loss(self):
         # A receipt unpin must prevent new work without hiding the owner

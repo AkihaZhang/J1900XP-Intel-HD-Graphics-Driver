@@ -23,10 +23,12 @@ static int valid(const j19_flow *q,const j19_job *j,U serial)
         return j->address==q->address && j->length==2 && j->ring[0]==0x18800000 &&
                !(j->ring[1]&4095) && j->ring[1]>=8192 && j->ring[1]<=0x7fffe000 &&
                (q->address<j->ring[1]-4096 || q->address>j->ring[1]+4096);
-    if (j->engine!=J19_BCS || (j->length!=10 && j->length!=12) ||
+    if (j->engine!=J19_BCS || (j->length!=10 && j->length!=12 && j->length!=14) ||
         j->address!=q->address+64) return 0;
     U n=j->length-4;
-    U header=n==6 ? 0x54000004 : 0x54c00006;
+    U header=n==6 ? 0x54000004 : n==8 ? 0x54c00006 : 0x5cc20008;
+    if (n==10 && (j->ring[8]!=j->ring[9] ||
+        j->ring[8]>(j->ring[0]==header?0xffffu:0xffffffu))) return 0;
     return (j->ring[0]==header || j->ring[0]==(header|0x300000)) &&
         j->ring[n]==0x13004002 && j->ring[n+1]==(j->address|4) &&
         j->ring[n+2]==serial && j->ring[n+3]==q->epoch;
