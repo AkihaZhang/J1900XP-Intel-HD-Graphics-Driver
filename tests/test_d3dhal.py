@@ -308,6 +308,72 @@ class Driver3D(unittest.TestCase):
         assert not d.step()
         d.close()
 
+    def test_target_switch(self):
+        d=D3D()
+        c=d.new()
+        assert not d.register(0,11)
+        assert not d.create(1,37,21,TEX_RT) and not d.register(1,12)
+        assert not d.create(2,16,32,RT) and not d.register(2,13)
+        vp=op(28,1,1,3,4,5)
+        switch=op(85,1,0,12)+op(86,1,0)
+        seq=STATES+vp+CLEAR+switch+CLEAR+TRI+op(41,1,13,0)+CLEAR+TRI
+        assert d.draw(c,seq)==(0,0) and d.summary()==(5,2,5)
+        a,b,e=[d.plan(i) for i in (0,1,3)]
+        assert a[2:4]==(0x30001,0x80005) and b[2:4]==(0,21<<16|37)
+        assert e[2:4]==(0,32<<16|16) and len({a[4],b[4],e[4]})==3
+        for i,fill in ((2,b),(4,e)):
+            page,_,_=d.plan(i)
+            assert unpack_from('<I',page,0x44)[0]==fill[4]
+            assert unpack_from('<II',page,0x120)==(0,fill[3]-0x10001)
+        assert all(d.lock(i)[0]==BUSY for i in (0,1,2))
+        assert not d.step() and not d.destroy(0) and d.destroy(2)==LOCKED
+        assert not d.clear(c) and d.plan(0)==e and not d.step()
+        assert d.draw(c,switch,b'')==(0,0)
+        assert not d.destroy(2) and d.destroy(1)==LOCKED
+        assert not d.clear(c) and d.plan(0)==b
+        assert not d.end_context(c) and d.lock(1)[0]==BUSY
+        assert not d.step() and not d.destroy(1)
+        d.close()
+    def test_target_errors(self):
+        d=D3D()
+        c=d.new()
+        assert not d.create(1,20,23,TEX_RT) and not d.register(1,71)
+        assert not d.create(2,32,48,TEX) and not d.register(2,72)
+        alt=LOCAL+64
+        d.put(alt,word(GLOBAL))
+        assert not d.create(3,caps=RT) and not d.register(3,73,alt)
+        switch=op(41,1,71,0)
+        for cmd,hr in ((op(85,1,1,71),UNPARSED),(op(85,1,0,0),INVALID),
+                       (op(41,1,72,0),INVALID),(op(41,1,71,72),UNPARSED),
+                       (op(41,1,73,0),INVALID),(op(86,1,72),UNPARSED),
+                       (op(85,2,0,71),PARAM),(op(28,1,0,0,21,24),PARAM)):
+            assert d.draw(c,switch+CLEAR+cmd,b'')==(hr,4+len(switch+CLEAR))
+            assert d.summary()==(0,0,0) and d.destroy(0)==LOCKED
+        assert not d.lock(1)[0] and d.draw(c,switch,b'')==(LOCKED,4)
+        assert not d.unlock(1)
+        seq=TSTART+switch+tss((0,71))+TTRI
+        assert d.textured(c,seq)==(INVALID,4+len(seq)-len(TTRI))
+        for fault,error in ((7,NOMEM),(9,BUSY)):
+            d.control(4,fault)
+            assert d.draw(c,STATES+CLEAR+switch+TRI)[0]==error
+            assert d.summary()==(0,0,0) and d.destroy(0)==LOCKED
+        d.control(4)
+        assert not d.destroy(1)
+        assert not d.clear(c) and d.plan(0)[3]==0x400040
+        d.close()
+    def test_render_to_texture(self):
+        d=D3D()
+        c=d.new()
+        assert not d.register(0,91)
+        assert not d.create(1,20,24,TEX_RT) and not d.register(1,92)
+        seq=op(85,1,0,92)+CLEAR+op(85,1,0,91)+TSTART+tss((0,92))+TTRI
+        assert d.textured(c,seq)==(0,0)
+        fill=d.plan(0)
+        page,_,_=d.plan(1)
+        assert unpack_from('<I',page,0x704)[0]==fill[4]!=unpack_from('<I',page,0x44)[0]
+        assert d.lock(0)[0]==d.lock(1)[0]==BUSY
+        assert not d.step() and not d.destroy(1) and d.destroy(0)==LOCKED
+        d.close()
     def test_texture_bindings(self):
         d=D3D()
         c=d.new()

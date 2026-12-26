@@ -9,6 +9,7 @@ typedef struct {
     unsigned kind;
     j19_batch batch; /* RCS only */
     j19_job job;
+    unsigned target_slot;
 } j19_plan;
 typedef struct j19_render {
     /* Resolve a token to a trusted immutable copy. Never use it as an address.
@@ -21,7 +22,7 @@ typedef struct j19_render {
     BOOL (*acquire)(j19_device *,j19_gtt_handle *);
     void (*release)(j19_device *,j19_gtt_handle);
     /* Materialize every batch before the first tail write. Never post here. */
-    HRESULT (*prepare)(j19_device *,j19_surface *,const j19_plan *,unsigned);
+    HRESULT (*prepare)(j19_device *,const j19_plan *,unsigned);
     unsigned mode, urb_kb, count, pages;
     j19_context contexts[J19_CONTEXTS];
     j19_gtt_handle state[J19_EVENTS];

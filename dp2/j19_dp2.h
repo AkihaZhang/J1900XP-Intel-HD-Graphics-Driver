@@ -38,7 +38,8 @@ typedef struct j19_dp2_triangle {
 enum j19_dp2_status {
     J19_DP2_OK, J19_DP2_ARGUMENT, J19_DP2_TRUNCATED, J19_DP2_UNSUPPORTED,
     J19_DP2_BAD_COUNT, J19_DP2_BAD_STATE, J19_DP2_STREAM,
-    J19_DP2_VERTEX_RANGE, J19_DP2_CAPACITY, J19_DP2_NO_BUFFER, J19_DP2_BUFFER_BUSY
+    J19_DP2_VERTEX_RANGE, J19_DP2_CAPACITY, J19_DP2_NO_BUFFER, J19_DP2_BUFFER_BUSY,
+    J19_DP2_NO_TARGET
 };
 
 /* Immutable, disjoint, already captured slices. Offsets start at each slice's
@@ -110,6 +111,7 @@ static inline unsigned j19_stage_mode(const j19_dp2_state *s,const j19_dp2_textu
 
 typedef struct j19_dp2_context {
     j19_u32 width, height, stream_stride;
+    j19_u32 target_handle; /* zero refers to the target held at entry */
     j19_u32 stream_handle, stream_offset, index_handle, index_stride;
     j19_u32 shader_fvf; /* 0 = supplied by caller, UINT_MAX = explicitly unbound */
     j19_dp2_rect viewport;
@@ -137,7 +139,7 @@ typedef struct j19_dp2_clear {
 
 enum j19_dp2_kind { J19_DP2_DRAW = 1, J19_DP2_CLEAR = 2 };
 typedef struct j19_dp2_event {
-    j19_u32 kind, command_offset;
+    j19_u32 kind, command_offset, target_handle;
     union {
         j19_dp2_draw draw;
         j19_dp2_clear clear;
@@ -170,4 +172,22 @@ int j19_dp2_decode_streams(j19_dp2_context *,const unsigned char *,j19_u32,
                            const unsigned char *,j19_u32,j19_u32,
                            const j19_dp2_buffer *,j19_u32,
                            j19_dp2_event *,j19_u32,j19_u32 *,j19_u32 *);
+
+/* A target handle is local to the same client as the buffer views. Width
+ * and height are private, verified allocation metadata. No GPU addresses.
+ * A successful call can rebase target_handle to zero once the owner has
+ * retained the final target. Each event names its own destination. */
+typedef struct j19_dp2_target {
+    j19_u32 handle, width, height, busy;
+} j19_dp2_target;
+typedef struct j19_dp2_resources {
+    const j19_dp2_buffer *buffers;
+    j19_u32 buffer_count;
+    const j19_dp2_target *targets;
+    j19_u32 target_count;
+} j19_dp2_resources;
+int j19_dp2_decode_resources(j19_dp2_context *,const unsigned char *,j19_u32,
+                             const unsigned char *,j19_u32,j19_u32,
+                             const j19_dp2_resources *,j19_dp2_event *,
+                             j19_u32,j19_u32 *,j19_u32 *);
 #endif

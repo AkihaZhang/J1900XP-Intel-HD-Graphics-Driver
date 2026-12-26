@@ -13,6 +13,7 @@ static B vb[256],ib[64];
 static j19_dp2_buffer views[]={{41,J19_VERTEX_BUFFER,sizeof vb,vb},
                                {42,J19_INDEX_BUFFER,sizeof ib,ib}};
 static U written,at,checks;
+static j19_dp2_resources *resources;
 
 static void store(B *b,U value,U width)
 {
@@ -27,7 +28,9 @@ static int run(const U *cmd,U n,U fvf,U capacity)
     for (U i=0;i<n;i++) bytes[i]=(B)(cmd[i/4]>>(8*(i%4)));
     memset(out,0xa5,sizeof out);
     memcpy(guard,out,sizeof guard);
-    int rc=j19_dp2_decode_streams(&ctx,bytes,n,0,0,fvf,views,2,out,capacity,&written,&at);
+    int rc=resources?
+        j19_dp2_decode_resources(&ctx,bytes,n,0,0,fvf,resources,out,capacity,&written,&at):
+        j19_dp2_decode_streams(&ctx,bytes,n,0,0,fvf,views,2,out,capacity,&written,&at);
     free(bytes);
     CHECK(at<=n && written<=capacity);
     if (rc) CHECK(!written && !memcmp(&ctx,&saved,sizeof ctx));
@@ -114,6 +117,37 @@ static void signed_limits(void)
     batch[5]=42; batch[6]=3;
     CHECK(run(batch,sizeof batch,0x42,1)==J19_DP2_STREAM && at==16);
 }
+static void destinations(void)
+{
+    j19_dp2_target targets[]={{7,17,19,0},{8,44,9,0}};
+    j19_dp2_resources table={views,2,targets,2};
+    U cmds[]={OP(41,1),7,0,OP(42,0),9,0xff0000,0,0,
+              OP(85,1),0,8,OP(86,1),0,OP(42,0),9,0xff00,0,0};
+    resources=&table;
+    for (U n=1;n<sizeof cmds;n++) {
+        CHECK(!j19_dp2_init(&ctx,64,64));
+        int rc=run(cmds,n,0x42,2);
+        CHECK(rc==((n==12 || n==32 || n==44 || n==52)?0:J19_DP2_TRUNCATED));
+    }
+    CHECK(run(cmds,sizeof cmds,0x42,1)==J19_DP2_CAPACITY && at==52);
+    CHECK(!run(cmds,sizeof cmds,0x42,2) && written==2);
+    CHECK(ctx.target_handle==8 && ctx.width==44 && ctx.height==9);
+    CHECK(out[0].target_handle==7 && out[0].data.clear.rect.right==17);
+    CHECK(out[1].target_handle==8 && out[1].data.clear.rect.bottom==9);
+    targets[0].busy=1;
+    CHECK(run(cmds,sizeof cmds,0x42,2)==J19_DP2_BUFFER_BUSY && !at);
+    targets[1].width++;
+    CHECK(run(cmds,sizeof cmds,0x42,2)==J19_DP2_NO_TARGET && !at);
+    targets[0].handle=41;
+    CHECK(run(cmds,sizeof cmds,0x42,2)==J19_DP2_ARGUMENT);
+    targets[0].handle=8;
+    CHECK(run(cmds,sizeof cmds,0x42,2)==J19_DP2_ARGUMENT);
+    table.target_count=UINT_MAX;
+    CHECK(run(cmds,sizeof cmds,0x42,2)==J19_DP2_ARGUMENT);
+    table.target_count=1; table.targets=NULL;
+    CHECK(run(cmds,sizeof cmds,0x42,2)==J19_DP2_ARGUMENT);
+    resources=NULL;
+}
 int main(void)
 {
     for (U size=2;size<=4;size+=2) for (U type=4;type<=6;type++) {
@@ -123,6 +157,7 @@ int main(void)
         cases(size,20,1,type);
     }
     signed_limits();
-    printf("PASS: %u guarded buffer decodes, 16/32-bit indices, signed bases, byte and vertex addressing\n",checks);
+    destinations();
+    printf("PASS: %u guarded DP2 resource decodes, 16/32-bit indices, signed bases and target switches\n",checks);
     return 0;
 }

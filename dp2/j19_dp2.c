@@ -8,7 +8,7 @@ enum {
     INDEXED = 3, RS = 8, TRI = 18, STRIP = 19, ISTRIP = 20, FAN = 21, IFAN = 22, TSS = 25, INDEXED2 = 26,
     VIEWPORT = 28, SETTRANSFORM = 36, CLEAR = 42, SET_VS = 47, STREAM = 49, STREAM_UM = 50, SET_INDICES = 51,
     DRAW = 52, DRAW_INDEXED = 53, SET_PS = 56, DRAW2 = 59, DRAW_INDEXED2 = 60,
-    STREAM2 = 80
+    SET_RT = 41, STREAM2 = 80, SET_RT2 = 85, SET_DS = 86
 };
 enum { PT_LIST = 4, PT_STRIP = 5, PT_FAN = 6 };
 enum { TARGET = 1, COMPUTERECTS = 8 };
@@ -19,6 +19,8 @@ typedef struct sink {
     U events, capacity, used;
     const j19_dp2_buffer *buffers;
     U buffer_count;
+    const j19_dp2_target *targets;
+    U target_count;
 } sink;
 
 static U word(const B *p)
@@ -296,6 +298,7 @@ static int clear_rects(sink *dst, const j19_dp2_context *ctx, U pos,
             zero_bytes(event, sizeof *event);
             event->kind = J19_DP2_CLEAR;
             event->command_offset = pos;
+            event->target_handle = ctx->target_handle;
             event->data.clear.argb = color;
             event->data.clear.rect = r;
         }
@@ -315,6 +318,7 @@ static void unpack(sink *dst, const B *v, U stride, U pos, const U start[3],
         j19_dp2_draw *draw = &event->data.draw;
         event->kind = J19_DP2_DRAW;
         event->command_offset = pos;
+        event->target_handle = ctx->target_handle;
         copy_bytes(&draw->extra, &ctx->extra, sizeof draw->extra);
         copy_bytes(&draw->transforms, &ctx->transforms, sizeof draw->transforms);
         copy_bytes(&draw->texture, &ctx->texture, sizeof draw->texture);
@@ -462,6 +466,26 @@ static int indexed_primitive(sink *dst,const j19_dp2_context *ctx,U pos,U byte_m
     return J19_DP2_OK;
 }
 
+static int change_target(j19_dp2_context *ctx,const sink *dst,U op,const B *p)
+{
+    /* One color target. A null depth binding is the only representable
+     * depth state until a depth allocation and clear path exist. */
+    if (op==SET_DS) return dword(p)?J19_DP2_UNSUPPORTED:J19_DP2_OK;
+    if (dword(p+(op==SET_RT?4:0))) return J19_DP2_UNSUPPORTED;
+    U handle=dword(p+(op==SET_RT?0:4));
+    for (U i=0;i<dst->target_count;i++) {
+        const j19_dp2_target *t=dst->targets+i;
+        if (t->handle!=handle) continue;
+        if (t->busy) return J19_DP2_BUFFER_BUSY;
+        ctx->target_handle=handle;
+        ctx->width=ctx->viewport.right=t->width;
+        ctx->height=ctx->viewport.bottom=t->height;
+        ctx->viewport.left=ctx->viewport.top=0;
+        return J19_DP2_OK;
+    }
+    return J19_DP2_NO_TARGET;
+}
+
 static int walk(const B *c, U n, const B *v, U bytes, U stride,
                 j19_dp2_context *ctx, sink *dst, U *offset)
 {
@@ -476,6 +500,16 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
         count = word(c + at + 2); /* bReserved is explicitly ignored. */
         at += 4;
         if (!count && op != CLEAR) return J19_DP2_BAD_COUNT;
+        if (op==SET_RT || op==SET_RT2 || op==SET_DS) {
+            U size=op==SET_DS?4:8;
+            if (!dst->events) return J19_DP2_UNSUPPORTED;
+            if (count>(n-at)/size) return J19_DP2_TRUNCATED;
+            for (i=0;i<count;i++,at+=size) {
+                rc=change_target(ctx,dst,op,c+at);
+                if (rc!=J19_DP2_OK) return rc;
+            }
+            continue;
+        }
         if (op == RS || op == TSS) {
             if (count > (n - at) / 8) return J19_DP2_TRUNCATED;
             for (i = 0; i < count; ++i, at += 8) {
@@ -661,13 +695,15 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
 
 static int decode(j19_dp2_context *ctx, U events, const B *commands, U command_bytes,
                   const B *vertices, U vertex_bytes, U fvf, void *out, U capacity,
-                  const j19_dp2_buffer *buffers,U buffer_count,
+                  const j19_dp2_resources *resources,
                   U *written, U *offset)
 {
     U stride, unit = events ? sizeof(j19_dp2_event) : sizeof(j19_dp2_triangle);
     int rc;
     j19_dp2_context scratch;
     sink dst;
+    const j19_dp2_buffer *buffers=resources?resources->buffers:0;
+    U buffer_count=resources?resources->buffer_count:0;
     if (!written || !offset || written == offset) return J19_DP2_ARGUMENT;
     *written = *offset = 0;
     if (buffer_count>J19_BUFFER_LIMIT || (buffer_count && !buffers)) return J19_DP2_ARGUMENT;
@@ -680,10 +716,28 @@ static int decode(j19_dp2_context *ctx, U events, const B *commands, U command_b
     }
     dst.buffers=buffers;
     dst.buffer_count=buffer_count;
+    dst.targets=resources?resources->targets:0;
+    dst.target_count=resources?resources->target_count:0;
+    if (dst.target_count>J19_BUFFER_LIMIT || (dst.target_count && !dst.targets))
+        return J19_DP2_ARGUMENT;
+    for (U i=0;i<dst.target_count;i++) {
+        const j19_dp2_target *t=dst.targets+i;
+        if (!t->handle || !t->width || !t->height || ((t->width|t->height)&SIGN))
+            return J19_DP2_ARGUMENT;
+        for (U j=0;j<i;j++) if (dst.targets[j].handle==t->handle) return J19_DP2_ARGUMENT;
+        for (U j=0;j<buffer_count;j++) if (buffers[j].handle==t->handle) return J19_DP2_ARGUMENT;
+    }
     if (!ctx || !valid_context(ctx) ||
         (!commands && command_bytes) || (!vertices && vertex_bytes) ||
         (!out && capacity) || capacity > UINT_MAX / unit)
         return J19_DP2_ARGUMENT;
+    if (ctx->target_handle) {
+        U i=0;
+        while (i<dst.target_count && dst.targets[i].handle!=ctx->target_handle) i++;
+        if (i==dst.target_count || dst.targets[i].width!=ctx->width ||
+            dst.targets[i].height!=ctx->height) return J19_DP2_NO_TARGET;
+        if (dst.targets[i].busy) return J19_DP2_BUFFER_BUSY;
+    }
     if (fvf == J19_XYZ_DIFFUSE) stride = 16;
     else if (fvf == J19_XYZRHW_DIFFUSE) stride = 20;
     else if (events && fvf == J19_XYZ_DIFFUSE_TEX1) stride = 24;
@@ -715,7 +769,7 @@ int j19_dp2_decode(const B *commands, U command_bytes, const B *vertices,
     j19_dp2_context fresh;
     j19_dp2_init(&fresh, 1, 1); /* Legacy API rejects VIEWPORT and CLEAR. */
     return decode(&fresh, 0, commands, command_bytes, vertices, vertex_bytes,
-                  fvf, out, capacity, 0, 0, written, offset);
+                  fvf, out, capacity, 0, written, offset);
 }
 
 int j19_dp2_decode_events(j19_dp2_context *ctx, const B *commands, U command_bytes,
@@ -723,7 +777,7 @@ int j19_dp2_decode_events(j19_dp2_context *ctx, const B *commands, U command_byt
                           j19_dp2_event *out, U capacity, U *written, U *offset)
 {
     return decode(ctx, 1, commands, command_bytes, vertices, vertex_bytes,
-                  fvf, out, capacity, 0, 0, written, offset);
+                  fvf, out, capacity, 0, written, offset);
 }
 
 int j19_dp2_decode_streams(j19_dp2_context *ctx,const B *commands,U command_bytes,
@@ -731,6 +785,16 @@ int j19_dp2_decode_streams(j19_dp2_context *ctx,const B *commands,U command_byte
                            const j19_dp2_buffer *buffers,U buffer_count,
                            j19_dp2_event *out,U capacity,U *written,U *offset)
 {
+    j19_dp2_resources r={buffers,buffer_count,0,0};
     return decode(ctx,1,commands,command_bytes,vertices,vertex_bytes,
-                  fvf,out,capacity,buffers,buffer_count,written,offset);
+                  fvf,out,capacity,&r,written,offset);
+}
+
+int j19_dp2_decode_resources(j19_dp2_context *ctx,const B *commands,U command_bytes,
+                             const B *vertices,U vertex_bytes,U fvf,
+                             const j19_dp2_resources *resources,
+                             j19_dp2_event *out,U capacity,U *written,U *offset)
+{
+    return decode(ctx,1,commands,command_bytes,vertices,vertex_bytes,
+                  fvf,out,capacity,resources,written,offset);
 }

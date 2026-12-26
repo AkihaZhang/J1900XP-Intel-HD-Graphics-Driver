@@ -93,7 +93,7 @@ HRESULT j19_ready(j19_device *d, j19_surface *s, BOOL wait)
 {
     if (!d || d->lost || !d->enabled) return DDERR_SURFACELOST;
     if (!d->writing || (s && d->writing!=s && d->reading!=s &&
-        !(d->sampled&(1u<<(unsigned)(s-d->surfaces))))) return DD_OK;
+        !(d->held&(1u<<(unsigned)(s-d->surfaces))))) return DD_OK;
     /* Each blocking sample must bound its own wait. Never spin in a DDI.
      * At most one post per retired job, at most one complete batch here. */
     for (unsigned i=0;i<J19_FLOW_LIMIT;i++) {

@@ -64,7 +64,7 @@ struct j19_device {
     unsigned last_serial, submitted, enabled, lost, retiring;
     j19_surface surfaces[J19_SURFACES];
     j19_surface *writing, *reading;
-    unsigned sampled; /* slot mask, held until all jobs retire */
+    unsigned held; /* all 3D targets and sources, held until all jobs retire */
 };
 static inline void j19_zero(void *p,unsigned n) {
     unsigned char *b=p;

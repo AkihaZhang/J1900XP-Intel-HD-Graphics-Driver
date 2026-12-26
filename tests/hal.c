@@ -190,12 +190,14 @@ static void release_page(j19_device *d,j19_gtt_handle h)
         j19_gtt_release(d->arena,h)) ++bad;
     else --pages;
 }
-static HRESULT prepare_plan(j19_device *d,j19_surface *t,const j19_plan *plans,unsigned n)
+static HRESULT prepare_plan(j19_device *d,const j19_plan *plans,unsigned n)
 {
-    (void)t;
     if (!n || plans!=render.plan || d->writing || fault==10) return DDERR_SURFACELOST;
     if (fault==9) return DDERR_WASSTILLDRAWING;
     for (unsigned i=0,k=0;i<n;i++) {
+        unsigned slot=plans[i].target_slot;
+        if (slot>=J19_SURFACES || !(d->held&(1u<<slot)) ||
+            !(d->surfaces[slot].caps&DDSCAPS_3DDEVICE)) return DDERR_SURFACELOST;
         if (plans[i].kind!=J19_DP2_DRAW) continue;
         if (!j19_engine_image(&arena,render.state[k++],&plans[i].batch,&plans[i].job,
                               upload[i],sizeof upload[i])) return DDERR_SURFACELOST;

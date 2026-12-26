@@ -39,7 +39,7 @@ void j19_d3d_retire(j19_device *d)
     if (!r) return;
     while (r->pages) r->release(d,r->state[--r->pages]);
     r->count=0;
-    d->sampled=0;
+    d->held=0;
 }
 
 static j19_context *context(unsigned id)
@@ -218,7 +218,6 @@ static HRESULT stage(j19_context *c,unsigned n,unsigned *error)
 {
     j19_device *d=adapter;
     j19_render *r=d->render;
-    const j19_dd_surface *t=&c->target->image;
     const j19_job *jobs[J19_EVENTS];
     HRESULT hr=DDERR_INVALIDPARAMS;
     if (!n) return DD_OK;
@@ -227,7 +226,14 @@ static HRESULT stage(j19_context *c,unsigned n,unsigned *error)
     for (unsigned i=0;i<n;i++) {
         const j19_dp2_event *e=r->events+i;
         j19_plan *plan=r->plan+i;
+        j19_surface *target=e->target_handle?
+            resource(c,e->target_handle,DDSCAPS_3DDEVICE):c->target;
         *error=e->command_offset;
+        if (!target) { hr=DDERR_INVALIDOBJECT; goto rollback; }
+        if (target->locked) { hr=DDERR_SURFACEBUSY; goto rollback; }
+        const j19_dd_surface *t=&target->image;
+        plan->target_slot=(unsigned)(target-d->surfaces);
+        d->held|=1u<<plan->target_slot;
         plan->kind=e->kind;
         jobs[i]=&plan->job;
         if (e->kind==J19_DP2_DRAW) {
@@ -237,11 +243,11 @@ static HRESULT stage(j19_context *c,unsigned n,unsigned *error)
             j19_surface *source=NULL;
             if (draw->texture.handle) {
                 source=resource(c,draw->texture.handle,DDSCAPS_TEXTURE);
-                if (!source || source==c->target) { hr=DDERR_INVALIDOBJECT; goto rollback; }
+                if (!source || source==target) { hr=DDERR_INVALIDOBJECT; goto rollback; }
                 if (source->locked) { hr=DDERR_SURFACEBUSY; goto rollback; }
                 tex.image=source->image;
                 tex.alpha=source->alpha;
-                d->sampled|=1u<<(unsigned)(source-d->surfaces);
+                d->held|=1u<<(unsigned)(source-d->surfaces);
             }
             if (!r->acquire(d,h)) { hr=DDERR_OUTOFVIDEOMEMORY; goto rollback; }
             ++r->pages;
@@ -258,13 +264,13 @@ static HRESULT stage(j19_context *c,unsigned n,unsigned *error)
         } else goto rollback;
     }
     *error=0;
-    hr=r->prepare(d,c->target,r->plan,n);
+    hr=r->prepare(d,r->plan,n);
     if (hr!=DD_OK) {
         if (hr==DDERR_SURFACELOST) d->lost=TRUE;
         goto rollback;
     }
     r->count=n;
-    hr=j19_dispatch(d,c->target,NULL,jobs,n);
+    hr=j19_dispatch(d,d->surfaces+r->plan[0].target_slot,NULL,jobs,n);
     if (hr!=DD_OK && !d->writing) goto rollback;
     return hr;
 rollback:
@@ -282,30 +288,52 @@ static HRESULT decode(j19_context *c,const unsigned char *cmd,unsigned len,
     unsigned n;
     int rc;
     j19_dp2_buffer views[J19_SURFACES];
-    unsigned used=0;
+    j19_dp2_target targets[J19_SURFACES];
+    j19_dp2_resources list={views,0,targets,0};
+    j19_surface *target;
     _Static_assert(J19_SURFACES<=J19_BUFFER_LIMIT,"buffer view capacity");
     for (unsigned i=0;i<J19_SURFACES;i++) {
         j19_surface *s=adapter->surfaces+i;
-        if (!s->buffer_kind || !s->runtime_id || s->client!=c->client ||
+        if (!s->runtime_id || s->client!=c->client ||
             s->owner!=c->owner || j19_lookup(adapter,c->dd,s->local)!=s) continue;
-        j19_dp2_buffer *v=views+used++;
+        if (s->caps&DDSCAPS_3DDEVICE) {
+            j19_dp2_target *t=targets+list.target_count++;
+            t->handle=s->runtime_id;
+            t->width=s->image.width;
+            t->height=s->image.height;
+            t->busy=s->locked;
+        }
+        if (!s->buffer_kind) continue;
+        j19_dp2_buffer *v=views+list.buffer_count++;
         v->kind=s->buffer_kind;
         v->handle=s->runtime_id;
         v->bytes=s->bytes;
         v->data=s->locked || !adapter->render->buffer ? NULL : adapter->render->buffer(adapter,s);
     }
     j19_copy(&next,&c->dp2,sizeof next);
-    rc=j19_dp2_decode_streams(&next,cmd,len,vb,bytes,fvf,views,used,
-                              adapter->render->events,J19_EVENTS,&n,error);
-    if (rc==J19_DP2_NO_BUFFER) return DDERR_INVALIDOBJECT;
+    rc=j19_dp2_decode_resources(&next,cmd,len,vb,bytes,fvf,&list,
+                                adapter->render->events,J19_EVENTS,&n,error);
+    if (rc==J19_DP2_NO_BUFFER || rc==J19_DP2_NO_TARGET) return DDERR_INVALIDOBJECT;
     if (rc==J19_DP2_BUFFER_BUSY) return DDERR_SURFACEBUSY;
     if (rc==J19_DP2_UNSUPPORTED) return UNPARSED;
     if (rc==J19_DP2_CAPACITY) return DDERR_OUTOFMEMORY;
     if (rc!=J19_DP2_OK) return DDERR_INVALIDPARAMS;
     if (next.texture.handle && !resource(c,next.texture.handle,DDSCAPS_TEXTURE))
         return DDERR_INVALIDOBJECT;
+    target=next.target_handle?resource(c,next.target_handle,DDSCAPS_3DDEVICE):c->target;
+    if (!target) return DDERR_INVALIDOBJECT;
     hr=stage(c,n,error);
-    if (hr==DD_OK) j19_copy(&c->dp2,&next,sizeof next);
+    if (hr==DD_OK) {
+        /* The active target holds a separate reference. In-flight targets
+         * are protected by the submission mask even if a context dies. */
+        if (target!=c->target) {
+            ++target->refs;
+            --c->target->refs;
+            c->target=target;
+        }
+        next.target_handle=0;
+        j19_copy(&c->dp2,&next,sizeof next);
+    }
     return hr;
 }
 static DWORD APIENTRY draw2(D3DNTHAL_DRAWPRIMITIVES2DATA *p)
