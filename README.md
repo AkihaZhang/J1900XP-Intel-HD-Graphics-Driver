@@ -2,11 +2,15 @@
 
 [0.2.0 实验预览](https://github.com/AkihaZhang/J1900XP-Intel-HD-Graphics-Driver/releases/tag/v0.2.0-alpha.1) · [HP t628 测试清单](docs/HP-t628.md) · [离线构建检查](https://github.com/AkihaZhang/J1900XP-Intel-HD-Graphics-Driver/actions/workflows/check.yml)
 
-目标是让 J1900 在 Windows XP SP2/SP3 32 位下使用原生 DirectDraw 和 Direct3D 9 硬件加速运行游戏。当前驱动只实现单屏 GDI 显示路径，**未实现 GPU 提交或 Direct3D HAL**。已交叉编译并通过离线测试，未在真实 XP、J1900、实体显示器上验证。1080p 仅是测试数据中的一种分辨率。
+目标是让 J1900 在 Windows XP SP2/SP3 32 位下使用原生 DirectDraw 和 Direct3D 9 硬件加速运行游戏。当前可安装驱动仅启用单屏 GDI 显示。**DirectDraw 和 Direct3D 回调已进入显示 DLL，真实 GPU 后端尚未接通。**已交叉编译并通过离线测试，未在真实 XP、J1900、实体显示器上验证。1080p 仅是测试数据中的一种分辨率。
 
 **建议从检测工具包开始。** 安装驱动前先检查设备 ID 和显卡 BIOS 模式。HP t628 是计划测试的机型，目前没有已验证的主板。未签名的内核驱动可能导致黑屏、蓝屏或无法启动。
 
-## 0.2.0 开发进度
+## main 开发进度
+
+[开发存档与接续入口](docs/PROGRESS.md)记录了 HAL、顶点及索引缓冲、单纹理、渲染目标切换、透明色复制和命令环验证的进度。新增的 `j19scene.exe` 通过 D3D9 请求索引纹理绘制和像素读回。所有加速路径目前只在模拟环境核对。下方 0.2.0 说明对应旧预览包。
+
+## 0.2.0 预览包
 
 - 新增 RGB565 桌面模式、CPU 矩形填充和重叠复制。固件预检会区分 RGB565、XRGB8888 及异常掩码。
 - 增加 DirectDraw 7 离屏读回工具、显存区间分配和页表计划、二维队列模拟、带状态的 XP DP2 解码和 Gen7 渲染目标编码。所有 GPU 命令仍在离线模块中。
@@ -30,7 +34,7 @@
 | `ddrawtest/`、`ddraw/` | 硬件接口请求、两块视频表面填充与复制、逐像素读回 | x86 EXE、模拟 DD7 回调和离线 BLT 计划，未注册 DirectDraw HAL |
 | `gtt/`、`gen7/`、`submit/` | GGTT 分配与页表计划、二维命令、环形队列与超时恢复 | 受控地址、模拟提交与 CPU 像素模型 |
 | `preflight/` | 在开发机核对 XP 与 FreeDOS 两份报告 | 使用合成 PCI 数据和模拟固件下的 DOS 真实输出 |
-| `dp2/`、`gen7draw/` | 解析十种受限的 XP 绘图命令，编码顶点缓冲、布局、三角形、视口和渲染目标片段 | 仅离线测试，未链接到显示驱动 |
+| `dp2/`、`gen7draw/` | 解析 XP DP2 命令，编码顶点缓冲、布局、三角形、视口和渲染目标片段 | 已链接到显示 DLL，执行仅在离线模型验证 |
 | `tests/` | x86 二进制模拟、来自测试程序的顶点和离线编码器联调 | 驱动测试和 3D 测试分开运行，没有真实的 XP 图形栈 |
 
 ### 驱动会做什么
@@ -59,7 +63,7 @@ python3 -m venv .venv
 
 `verify.py` 依次构建并检查 SP2 与 SP3。需要单次构建时，先执行 `XP_SP=2 .venv/bin/python build.py` 或 `XP_SP=3 .venv/bin/python build.py`，再执行 `.venv/bin/python check.py`。
 
-`build/` 中的 j19mp.sys、j19disp.dll、j19.inf 构成一组。j19probe.exe、j19dd7.exe、j19d3d.exe、j19vbe.com 是独立工具。`trace.pe` 与 `trace_dd.pe` 是测试专用函数容器，不能安装或直接运行。构建脚本校验 x86 目标、子系统版本、校验和、导入库和重定位信息。驱动通过 LLVM-MinGW 的 DDK 头文件和导入库构建，未使用微软原版 XP DDK、Verifier 或 WHQL 工具做验证。GDI 编译使用的两个前置声明头只适用于未启用 DirectDraw 的构建。
+`build/` 中的 j19mp.sys、j19disp.dll、j19.inf 构成一组。j19probe.exe、j19dd7.exe、j19d3d.exe、j19scene.exe、j19vbe.com 是独立工具。`trace.pe` 与 `trace_dd.pe` 是测试专用函数容器，不能安装或直接运行。构建脚本校验 x86 目标、子系统版本、校验和、导入库和重定位信息。驱动通过 LLVM-MinGW 的 DDK 头文件和导入库构建，未使用微软原版 XP DDK、Verifier 或 WHQL 工具做验证。GDI 编译使用的两个前置声明头只适用于未启用 DirectDraw 的构建。
 
 `check.py` 运行 C 单元测试和 Unicorn 模拟。设置 `CC` 与 `CHECK_CFLAGS` 可为宿主 C 测试启用 ASan 和 UBSan。它们不检查 Windows 内核。测试中的 BIOS、PCI 资源、MMIO、GDI 和 D3D 接口为构造数据。`tests/test_trace.py` 读取 x86 诊断程序的绘图参数，按一种可能的格式构造 DP2，分配并固定模拟 GPU 区间、生成页表计划，用模拟二维队列执行清屏，再根据渲染目标、视口和顶点数据用 CPU 参考算法画三角形。这条链用于定位格式错误，未连接 XP 真实运行库或 GPU。
 
