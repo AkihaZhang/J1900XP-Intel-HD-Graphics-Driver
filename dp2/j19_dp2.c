@@ -6,7 +6,9 @@ typedef unsigned char B;
 /* Numeric D3DDP2OP_* constants from Microsoft's WDK. */
 enum {
     INDEXED = 3, RS = 8, TRI = 18, STRIP = 19, ISTRIP = 20, FAN = 21, IFAN = 22, TSS = 25, INDEXED2 = 26,
-    VIEWPORT = 28, SETTRANSFORM = 36, CLEAR = 42, SET_VS = 47, STREAM_UM = 50, DRAW = 52, SET_PS = 56, DRAW2 = 59
+    VIEWPORT = 28, SETTRANSFORM = 36, CLEAR = 42, SET_VS = 47, STREAM = 49, STREAM_UM = 50, SET_INDICES = 51,
+    DRAW = 52, DRAW_INDEXED = 53, SET_PS = 56, DRAW2 = 59, DRAW_INDEXED2 = 60,
+    STREAM2 = 80
 };
 enum { PT_LIST = 4, PT_STRIP = 5, PT_FAN = 6 };
 enum { TARGET = 1, COMPUTERECTS = 8 };
@@ -15,6 +17,8 @@ enum { TARGET = 1, COMPUTERECTS = 8 };
 typedef struct sink {
     void *out; /* null during validation */
     U events, capacity, used;
+    const j19_dp2_buffer *buffers;
+    U buffer_count;
 } sink;
 
 static U word(const B *p)
@@ -342,21 +346,27 @@ static void unpack(sink *dst, const B *v, U stride, U pos, const U start[3],
 /* Preserve the Direct3D winding and the first vertex (flat-shading source).
  * One call per draw record resets both strip parity and the fan anchor.
  * The caller proves the full vertex span fits before any multiplication. */
+static void order(U type,U j,U offsets[3])
+{
+    U first = type == PT_LIST ? 3 * j : j;
+    if (type == PT_FAN) {
+        offsets[0] = first + 1;
+        offsets[1] = first + 2;
+        offsets[2] = 0;
+    } else {
+        U odd = type == PT_STRIP && (j & 1u);
+        offsets[0] = first;
+        offsets[1] = first + 1 + odd;
+        offsets[2] = first + 2 - odd;
+    }
+}
+
 static void expand(sink *dst, const B *v, U stride, U pos, U start, U type,
                    U triangles, const B *indices, const j19_dp2_context *ctx)
 {
     for (U j = 0; j < triangles; ++j) {
-        U offsets[3], first = type == PT_LIST ? 3 * j : j;
-        if (type == PT_FAN) {
-            offsets[0] = first + 1;
-            offsets[1] = first + 2;
-            offsets[2] = 0;
-        } else {
-            U odd = type == PT_STRIP && (j & 1u);
-            offsets[0] = first;
-            offsets[1] = first + 1 + odd;
-            offsets[2] = first + 2 - odd;
-        }
+        U offsets[3];
+        order(type,j,offsets);
         for (U k = 0; k < 3; ++k) {
             U index = indices ? word(indices + 2 * offsets[k]) : offsets[k];
             offsets[k] = start + index * stride;
@@ -364,6 +374,92 @@ static void expand(sink *dst, const B *v, U stride, U pos, U start, U type,
         unpack(dst, v, stride, pos, offsets, J19_EDGE_ALL, ctx);
         ++dst->used;
     }
+}
+
+static const j19_dp2_buffer *find_buffer(const sink *dst,U handle,U kind)
+{
+    for (U i=0;i<dst->buffer_count;i++) {
+        const j19_dp2_buffer *item=dst->buffers+i;
+        if (item->handle==handle && item->kind==kind) return item;
+    }
+    return 0;
+}
+static int bind_stream(j19_dp2_context *ctx,const sink *dst,U op,const B *data,U stride)
+{
+    if (op==SET_INDICES) {
+        U handle=dword(data), size=dword(data+4);
+        if (handle && size!=2 && size!=4) return J19_DP2_STREAM;
+        if (handle && !find_buffer(dst,handle,J19_INDEX_BUFFER)) return J19_DP2_NO_BUFFER;
+        ctx->index_handle=handle;
+        ctx->index_stride=handle?size:0;
+    } else {
+        U handle=dword(data+4);
+        U offset=op==STREAM2?dword(data+8):0;
+        U size=dword(data+(op==STREAM2?12:8));
+        if (dword(data) || (handle && (size!=stride || (offset&3)))) return J19_DP2_STREAM;
+        if (handle) {
+            const j19_dp2_buffer *b=find_buffer(dst,handle,J19_VERTEX_BUFFER);
+            if (!b) return J19_DP2_NO_BUFFER;
+            if (offset>b->bytes) return J19_DP2_VERTEX_RANGE;
+        }
+        ctx->stream_handle=handle;
+        ctx->stream_offset=handle?offset:0;
+        ctx->stream_stride=handle?size:0;
+    }
+    return J19_DP2_OK;
+}
+
+/* BaseVertexIndex is signed in vertex units. BaseVertexOffset is signed
+ * in bytes. Use a wide intermediate without 64-bit division or FP. */
+static int byte_address(U index,U stride,U origin,U base,U byte_mode,U bytes,U *out)
+{
+    long long adjust=(base&SIGN)?-(long long)(0u-base):(long long)base;
+    long long value=(long long)index*stride+origin+adjust*(byte_mode?1:stride);
+    if (value<0 || value+stride>bytes) return 0;
+    *out=(U)value;
+    return 1;
+}
+
+static int indexed_primitive(sink *dst,const j19_dp2_context *ctx,U pos,U byte_mode,
+                             const B *p,const B *vertices,U bytes,U stride)
+{
+    const j19_dp2_buffer *ib=find_buffer(dst,ctx->index_handle,J19_INDEX_BUFFER);
+    U type=dword(p),base=dword(p+4),min=dword(p+8),count=dword(p+12);
+    U first=dword(p+16),tris=dword(p+20),width=ctx->index_stride,available,unused;
+    if (!ib || (width!=2 && width!=4)) return J19_DP2_NO_BUFFER;
+    if (!ib->data) return J19_DP2_BUFFER_BUSY;
+    if (type!=PT_LIST && type!=PT_STRIP && type!=PT_FAN) return J19_DP2_UNSUPPORTED;
+    if (!count || !tris) return J19_DP2_BAD_COUNT;
+    if (tris>dst->capacity-dst->used) return J19_DP2_CAPACITY;
+    if (byte_mode) {
+        if ((first&(width-1)) || (base&3)) return J19_DP2_STREAM;
+    } else {
+        if (first>ib->bytes/width) return J19_DP2_VERTEX_RANGE;
+        first*=width;
+    }
+    if (first>ib->bytes) return J19_DP2_VERTEX_RANGE;
+    available=(ib->bytes-first)/width;
+    /* Validate the entire advertised vertex range as well as every fetched
+     * index. A wrap or an out-of-range unused endpoint rejects the draw. */
+    if ((type==PT_LIST ? tris>available/3 : available<2 || tris>available-2) ||
+        count-1>UINT_MAX-min ||
+        !byte_address(min,stride,ctx->stream_offset,base,byte_mode,bytes,&unused) ||
+        !byte_address(min+(count-1),stride,ctx->stream_offset,base,byte_mode,bytes,&unused))
+        return J19_DP2_VERTEX_RANGE;
+    for (U i=0;i<tris;i++) {
+        U offsets[3];
+        order(type,i,offsets);
+        for (U j=0;j<3;j++) {
+            const B *idx=ib->data+first+offsets[j]*width;
+            U vertex=width==2?word(idx):dword(idx);
+            if (vertex<min || vertex-min>=count ||
+                !byte_address(vertex,stride,ctx->stream_offset,base,byte_mode,bytes,offsets+j))
+                return J19_DP2_VERTEX_RANGE;
+        }
+        if (dst->out) unpack(dst,vertices,stride,pos,offsets,J19_EDGE_ALL,ctx);
+        dst->used++;
+    }
+    return J19_DP2_OK;
 }
 
 static int walk(const B *c, U n, const B *v, U bytes, U stride,
@@ -421,6 +517,7 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
                     if (handle) return J19_DP2_UNSUPPORTED;
                 } else if (!handle) {
                     ctx->stream_stride = 0;  /* unbind all streams */
+                    ctx->stream_handle=ctx->stream_offset=0;
                     ctx->shader_fvf = UINT_MAX;
                 } else {
                     if (handle != J19_XYZ_DIFFUSE && handle != J19_XYZRHW_DIFFUSE &&
@@ -433,12 +530,23 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
             }
             continue;
         }
+        if (op==STREAM || op==STREAM2 || op==SET_INDICES) {
+            U size=op==SET_INDICES?8:op==STREAM?12:16;
+            if (!dst->events) return J19_DP2_UNSUPPORTED;
+            if (count>(n-at)/size) return J19_DP2_TRUNCATED;
+            for (i=0;i<count;++i,at+=size) {
+                rc=bind_stream(ctx,dst,op,c+at,stride);
+                if (rc!=J19_DP2_OK) return rc;
+            }
+            continue;
+        }
         if (op == STREAM_UM) {
             if (count != 1) return J19_DP2_BAD_COUNT;
             if (n - at < 8) return J19_DP2_TRUNCATED;
             if (dword(c + at) || dword(c + at + 4) != stride)
                 return J19_DP2_STREAM;
             ctx->stream_stride = stride;
+            ctx->stream_handle=ctx->stream_offset=0;
             at += 8;
             continue;
         }
@@ -487,13 +595,32 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
             }
             continue;
         }
+        const B *stream=v;
+        U span=bytes, origin=0;
         if (op == TRI || op == STRIP || op == FAN) {
             if (n - at < 2) return J19_DP2_TRUNCATED;
             records = 1;
-        } else if (op == DRAW || op == DRAW2) {
-            if (count > (n - at) / 12) return J19_DP2_TRUNCATED;
-            if (ctx->stream_stride != stride || (op == DRAW2 && stride != 20))
-                return J19_DP2_STREAM;
+        } else if (op == DRAW || op == DRAW2 || op == DRAW_INDEXED || op == DRAW_INDEXED2) {
+            U indexed=op==DRAW_INDEXED || op==DRAW_INDEXED2;
+            if (indexed && !dst->events) return J19_DP2_UNSUPPORTED;
+            if (count > (n - at) / (indexed?24:12)) return J19_DP2_TRUNCATED;
+            if (ctx->stream_stride != stride ||
+                ((op==DRAW2 || op==DRAW_INDEXED2) && stride!=20)) return J19_DP2_STREAM;
+            if (ctx->stream_handle) {
+                const j19_dp2_buffer *b=find_buffer(dst,ctx->stream_handle,J19_VERTEX_BUFFER);
+                if (!b) return J19_DP2_NO_BUFFER;
+                if (!b->data) return J19_DP2_BUFFER_BUSY;
+                stream=b->data; span=b->bytes;
+                origin=ctx->stream_offset;
+                if (origin>span) return J19_DP2_VERTEX_RANGE;
+            }
+            if (indexed) {
+                for (i=0;i<count;++i,at+=24) {
+                    rc=indexed_primitive(dst,ctx,*offset,op==DRAW_INDEXED2,c+at,stream,span,stride);
+                    if (rc!=J19_DP2_OK) return rc;
+                }
+                continue;
+            }
             records = count;
         } else return J19_DP2_UNSUPPORTED;
         for (i = 0; i < records; ++i) {
@@ -513,17 +640,18 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
                 at += 12;
             }
             if (op != DRAW2) {
-                if (start > bytes / stride) return J19_DP2_VERTEX_RANGE;
+                if (start > (span - origin) / stride) return J19_DP2_VERTEX_RANGE;
                 start *= stride;
             }
-            if (start > bytes) return J19_DP2_VERTEX_RANGE;
-            available = (bytes - start) / stride;
+            if (start > span - origin) return J19_DP2_VERTEX_RANGE;
+            start += origin;
+            available = (span - start) / stride;
             /* Compare by division/subtraction: tris may be UINT_MAX. */
             if (type == PT_LIST ? tris > available / 3 :
                 (available < 2 || tris > available - 2))
                 return J19_DP2_VERTEX_RANGE;
             if (tris > dst->capacity - dst->used) return J19_DP2_CAPACITY;
-            if (dst->out) expand(dst, v, stride, *offset, start, type, tris, 0, ctx);
+            if (dst->out) expand(dst, stream, stride, *offset, start, type, tris, 0, ctx);
             else dst->used += tris;
         }
     }
@@ -533,6 +661,7 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
 
 static int decode(j19_dp2_context *ctx, U events, const B *commands, U command_bytes,
                   const B *vertices, U vertex_bytes, U fvf, void *out, U capacity,
+                  const j19_dp2_buffer *buffers,U buffer_count,
                   U *written, U *offset)
 {
     U stride, unit = events ? sizeof(j19_dp2_event) : sizeof(j19_dp2_triangle);
@@ -541,6 +670,16 @@ static int decode(j19_dp2_context *ctx, U events, const B *commands, U command_b
     sink dst;
     if (!written || !offset || written == offset) return J19_DP2_ARGUMENT;
     *written = *offset = 0;
+    if (buffer_count>J19_BUFFER_LIMIT || (buffer_count && !buffers)) return J19_DP2_ARGUMENT;
+    for (U i=0;i<buffer_count;i++) {
+        if (!buffers[i].handle || !buffers[i].bytes ||
+            (buffers[i].kind!=J19_VERTEX_BUFFER && buffers[i].kind!=J19_INDEX_BUFFER))
+            return J19_DP2_ARGUMENT;
+        for (U j=0;j<i;j++)
+            if (buffers[i].handle==buffers[j].handle) return J19_DP2_ARGUMENT;
+    }
+    dst.buffers=buffers;
+    dst.buffer_count=buffer_count;
     if (!ctx || !valid_context(ctx) ||
         (!commands && command_bytes) || (!vertices && vertex_bytes) ||
         (!out && capacity) || capacity > UINT_MAX / unit)
@@ -576,7 +715,7 @@ int j19_dp2_decode(const B *commands, U command_bytes, const B *vertices,
     j19_dp2_context fresh;
     j19_dp2_init(&fresh, 1, 1); /* Legacy API rejects VIEWPORT and CLEAR. */
     return decode(&fresh, 0, commands, command_bytes, vertices, vertex_bytes,
-                  fvf, out, capacity, written, offset);
+                  fvf, out, capacity, 0, 0, written, offset);
 }
 
 int j19_dp2_decode_events(j19_dp2_context *ctx, const B *commands, U command_bytes,
@@ -584,5 +723,14 @@ int j19_dp2_decode_events(j19_dp2_context *ctx, const B *commands, U command_byt
                           j19_dp2_event *out, U capacity, U *written, U *offset)
 {
     return decode(ctx, 1, commands, command_bytes, vertices, vertex_bytes,
-                  fvf, out, capacity, written, offset);
+                  fvf, out, capacity, 0, 0, written, offset);
+}
+
+int j19_dp2_decode_streams(j19_dp2_context *ctx,const B *commands,U command_bytes,
+                           const B *vertices,U vertex_bytes,U fvf,
+                           const j19_dp2_buffer *buffers,U buffer_count,
+                           j19_dp2_event *out,U capacity,U *written,U *offset)
+{
+    return decode(ctx,1,commands,command_bytes,vertices,vertex_bytes,
+                  fvf,out,capacity,buffers,buffer_count,written,offset);
 }

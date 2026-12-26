@@ -61,7 +61,9 @@ j19_surface *j19_lookup(j19_device *d, DD_DIRECTDRAW_GLOBAL *dd, DD_SURFACE_LOCA
         if (s->local!=l || s->dd!=dd || s->owner!=d->ops->process(d)) continue;
         if (!s->serial || l->lpGbl!=g || s->serial!=l->dwReserved1 ||
             s->serial!=g->dwReserved1 || s->offset!=g->fpVidMem ||
-            s->caps!=l->ddsCaps.dwCaps || s->image.width!=g->wWidth ||
+            s->caps!=l->ddsCaps.dwCaps) return NULL;
+        if (s->buffer_kind) return s->bytes==g->dwLinearSize ? s:NULL;
+        if (s->image.width!=g->wWidth ||
             s->image.height!=g->wHeight || g->lPitch!=(LONG)s->image.pitch ||
             !native_format(d,&g->ddpfSurface,s->alpha)) return NULL;
         return s;
@@ -158,25 +160,59 @@ static DWORD APIENTRY can_create(DD_CANCREATESURFACEDATA *p)
     return HANDLED(p,describe(active(p->lpDD),p->lpDDSurfaceDesc,&pitch));
 }
 
-static DWORD APIENTRY create(DD_CREATESURFACEDATA *p)
+/* DDraw internal aliases from the NT DDI and DX8+ ddrawi.h. Only explicit
+ * write-only VB/IB allocations. E_FAIL asks the runtime for its own fallback
+ * when command, implicit or system-memory buffers are requested. */
+enum { BUF_EXEC=0x00800000u, BUF_VB=0x20, BUF_IB=0x04000000u,
+       BUF_CMD=0x40, BUF_MAX=65536 };
+#define BUFFER_CAPS (BUF_EXEC|DDSCAPS_WRITEONLY|DDSCAPS_VIDEOMEMORY)
+static HRESULT buffer_desc(j19_device *d,const DDSURFACEDESC *desc)
+{
+    if (!d) return DDERR_SURFACELOST;
+    if (!desc || desc->dwSize!=sizeof *desc || !(desc->dwFlags&DDSD_CAPS))
+        return DDERR_INVALIDPARAMS;
+    if (!j19_d3d_available(d) || !d->render->buffer ||
+        (desc->ddsCaps.dwCaps & ~DDSCAPS_LOCALVIDMEM)!=BUFFER_CAPS ||
+        (desc->dwFlags&~(DDSD_CAPS|DDSD_LINEARSIZE|DDSD_WIDTH|DDSD_HEIGHT))) return E_FAIL;
+    if ((desc->dwFlags&DDSD_LINEARSIZE) &&
+        (!desc->dwLinearSize || desc->dwLinearSize>BUF_MAX ||
+         desc->dwLinearSize>d->budget-d->used)) return E_FAIL;
+    return DD_OK;
+}
+static DWORD APIENTRY can_buffer(DD_CANCREATESURFACEDATA *p)
+{
+    if (!p) return 0;
+    return HANDLED(p,buffer_desc(active(p->lpDD),p->lpDDSurfaceDesc));
+}
+
+static DWORD allocate_object(DD_CREATESURFACEDATA *p,BOOL buffer)
 {
     j19_device *d;
     DD_SURFACE_LOCAL *l;
     DD_SURFACE_GLOBAL *g;
     DDSURFACEDESC *desc;
-    unsigned i, pitch, owner;
+    unsigned i, pitch=0, owner, kind=0;
     HRESULT hr;
     j19_surface *s=NULL;
     j19_gtt_region mem;
     if (!p) return 0;
     d=active(p->lpDD);
     desc=p->lpDDSurfaceDesc;
-    hr=describe(d,desc,&pitch);
+    hr=buffer?buffer_desc(d,desc):describe(d,desc,&pitch);
     if (hr!=DD_OK) return HANDLED(p,hr);
     if (p->dwSCnt!=1 || !p->lplpSList || !(l=p->lplpSList[0]) || !(g=l->lpGbl) ||
-        l->ddsCaps.dwCaps!=desc->ddsCaps.dwCaps || g->wWidth!=desc->dwWidth ||
-        g->wHeight!=desc->dwHeight || l->dwReserved1 || g->dwReserved1 ||
+        l->ddsCaps.dwCaps!=desc->ddsCaps.dwCaps || l->dwReserved1 || g->dwReserved1 ||
         !(owner=d->ops->process(d))) return HANDLED(p,DDERR_INVALIDPARAMS);
+    if (buffer) {
+        unsigned flags=l->lpSurfMore?l->lpSurfMore->capsEx[0]:0;
+        if (flags==BUF_VB) kind=J19_VERTEX_BUFFER;
+        else if (flags==BUF_IB || flags==(BUF_IB|BUF_VB)) kind=J19_INDEX_BUFFER;
+        else return HANDLED(p,E_FAIL);
+        if (!g->dwLinearSize || g->dwLinearSize>BUF_MAX || g->dwLinearSize>d->budget-d->used ||
+            ((desc->dwFlags&DDSD_LINEARSIZE) && g->dwLinearSize!=desc->dwLinearSize))
+            return HANDLED(p,E_FAIL);
+    } else if (g->wWidth!=desc->dwWidth || g->wHeight!=desc->dwHeight)
+        return HANDLED(p,DDERR_INVALIDPARAMS);
     for (i=0;i<J19_SURFACES;i++) {
         j19_surface *v=d->surfaces+i;
         if (v->local==l || v->global==g) return HANDLED(p,DDERR_SURFACEBUSY);
@@ -185,12 +221,17 @@ static DWORD APIENTRY create(DD_CREATESURFACEDATA *p)
     if (!s || d->last_serial==UINT_MAX) return HANDLED(p,DDERR_OUTOFVIDEOMEMORY);
     s->owner=owner;
     s->caps=l->ddsCaps.dwCaps;
-    s->alpha=(desc->dwFlags&DDSD_PIXELFORMAT) && (desc->ddpfPixelFormat.dwFlags&DDPF_ALPHAPIXELS);
-    s->image.width=desc->dwWidth;
-    s->image.height=desc->dwHeight;
-    s->image.pitch=pitch;
-    s->image.format=fmt(d);
-    s->bytes=footprint(pitch,desc->dwHeight,s->caps);
+    if (buffer) {
+        s->buffer_kind=kind;
+        s->bytes=g->dwLinearSize;
+    } else {
+        s->alpha=(desc->dwFlags&DDSD_PIXELFORMAT) && (desc->ddpfPixelFormat.dwFlags&DDPF_ALPHAPIXELS);
+        s->image.width=desc->dwWidth;
+        s->image.height=desc->dwHeight;
+        s->image.pitch=pitch;
+        s->image.format=fmt(d);
+        s->bytes=footprint(pitch,desc->dwHeight,s->caps);
+    }
     if (!d->ops->allocate(d,s)) {
         j19_zero(s,sizeof *s);
         return HANDLED(p,DDERR_OUTOFVIDEOMEMORY);
@@ -208,13 +249,16 @@ static DWORD APIENTRY create(DD_CREATESURFACEDATA *p)
     l->dwReserved1=g->dwReserved1=s->serial;
     g->dwBlockSizeX=s->bytes; g->dwBlockSizeY=1;
     g->fpVidMem=s->offset;
+    if (buffer) return HANDLED(p,DD_OK);
     g->lPitch=desc->lPitch=(LONG)pitch;
     desc->dwFlags|=DDSD_PITCH;
     format(d,&g->ddpfSurface,s->alpha);
     return HANDLED(p,DD_OK);
 }
 
-static DWORD APIENTRY destroy(DD_DESTROYSURFACEDATA *p)
+static DWORD APIENTRY create(DD_CREATESURFACEDATA *p) { return allocate_object(p,FALSE); }
+static DWORD APIENTRY create_buffer(DD_CREATESURFACEDATA *p) { return allocate_object(p,TRUE); }
+static DWORD release_object(DD_DESTROYSURFACEDATA *p,BOOL buffer)
 {
     j19_device *d;
     j19_surface *s;
@@ -223,6 +267,7 @@ static DWORD APIENTRY destroy(DD_DESTROYSURFACEDATA *p)
     d=active(p->lpDD);
     s=j19_lookup(d,p->lpDD,p->lpDDSurface);
     if (!s) return HANDLED(p,DDERR_SURFACELOST);
+    if (!!s->buffer_kind!=buffer) return HANDLED(p,DDERR_INVALIDOBJECT);
     if (s->locked || s->refs) return HANDLED(p,DDERR_SURFACEBUSY);
     hr=j19_ready(d,s,TRUE);
     if (hr!=DD_OK) return HANDLED(p,hr);
@@ -234,6 +279,8 @@ static DWORD APIENTRY destroy(DD_DESTROYSURFACEDATA *p)
     j19_zero(s,sizeof *s);
     return HANDLED(p,DD_OK);
 }
+static DWORD APIENTRY destroy(DD_DESTROYSURFACEDATA *p) { return release_object(p,FALSE); }
+static DWORD APIENTRY destroy_buffer(DD_DESTROYSURFACEDATA *p) { return release_object(p,TRUE); }
 static BOOL area(const j19_surface *s,const RECTL *r,j19_dd_rect *a)
 {
     if (r->left<0 || r->top<0 || r->right<=r->left || r->bottom<=r->top ||
@@ -241,7 +288,7 @@ static BOOL area(const j19_surface *s,const RECTL *r,j19_dd_rect *a)
     a->left=r->left; a->top=r->top; a->right=r->right; a->bottom=r->bottom;
     return TRUE;
 }
-static DWORD APIENTRY lock(DD_LOCKDATA *p)
+static DWORD lock_object(DD_LOCKDATA *p,BOOL buffer)
 {
     j19_device *d;
     j19_surface *s;
@@ -255,7 +302,14 @@ static DWORD APIENTRY lock(DD_LOCKDATA *p)
     s=j19_lookup(d,p->lpDD,p->lpDDSurface);
     if (!s) return HANDLED(p,DDERR_SURFACELOST);
     if (s->locked) return HANDLED(p,DDERR_SURFACEBUSY);
-    if ((p->dwFlags&~(DDLOCK_WAIT|DDLOCK_DONOTWAIT|DDLOCK_READONLY|DDLOCK_WRITEONLY)) ||
+    if (!!s->buffer_kind!=buffer) return HANDLED(p,DDERR_INVALIDOBJECT);
+    if (buffer) {
+        if (p->bHasRect || (p->dwFlags&~(DDLOCK_WAIT|DDLOCK_DONOTWAIT|DDLOCK_WRITEONLY|
+            DDLOCK_NOOVERWRITE|DDLOCK_DISCARDCONTENTS)) ||
+            ((p->dwFlags&DDLOCK_DISCARDCONTENTS) && (p->dwFlags&DDLOCK_NOOVERWRITE)) ||
+            ((p->dwFlags&DDLOCK_WAIT) && (p->dwFlags&DDLOCK_DONOTWAIT)))
+            return HANDLED(p,DDERR_UNSUPPORTED);
+    } else if ((p->dwFlags&~(DDLOCK_WAIT|DDLOCK_DONOTWAIT|DDLOCK_READONLY|DDLOCK_WRITEONLY)) ||
         ((p->dwFlags&DDLOCK_READONLY) && (p->dwFlags&DDLOCK_WRITEONLY)) ||
         ((p->dwFlags&DDLOCK_WAIT) && (p->dwFlags&DDLOCK_DONOTWAIT)))
         return HANDLED(p,DDERR_UNSUPPORTED);
@@ -276,7 +330,9 @@ static DWORD APIENTRY lock(DD_LOCKDATA *p)
     p->lpSurfData=(PVOID)(base+offset);
     return HANDLED(p,DD_OK);
 }
-static DWORD APIENTRY unlock(DD_UNLOCKDATA *p)
+static DWORD APIENTRY lock(DD_LOCKDATA *p) { return lock_object(p,FALSE); }
+static DWORD APIENTRY lock_buffer(DD_LOCKDATA *p) { return lock_object(p,TRUE); }
+static DWORD unlock_object(DD_UNLOCKDATA *p,BOOL buffer)
 {
     j19_device *d;
     j19_surface *s;
@@ -284,11 +340,18 @@ static DWORD APIENTRY unlock(DD_UNLOCKDATA *p)
     d=active(p->lpDD);
     s=j19_lookup(d,p->lpDD,p->lpDDSurface);
     if (!s) return HANDLED(p,DDERR_SURFACELOST);
+    if (!!s->buffer_kind!=buffer) return HANDLED(p,DDERR_INVALIDOBJECT);
     if (!s->locked) return HANDLED(p,DDERR_NOTLOCKED);
     d->ops->unmap(d,s);
     s->locked=FALSE;
     return HANDLED(p,DD_OK);
 }
+
+static DWORD APIENTRY unlock(DD_UNLOCKDATA *p) { return unlock_object(p,FALSE); }
+static DWORD APIENTRY unlock_buffer(DD_UNLOCKDATA *p) { return unlock_object(p,TRUE); }
+static DD_D3DBUFCALLBACKS buffers={
+    sizeof buffers,0x1f,can_buffer,create_buffer,destroy_buffer,lock_buffer,unlock_buffer
+};
 
 static DWORD APIENTRY blt(DD_BLTDATA *p)
 {
@@ -302,6 +365,7 @@ static DWORD APIENTRY blt(DD_BLTDATA *p)
     d=active(p->lpDD);
     dst=j19_lookup(d,p->lpDD,p->lpDDDestSurface);
     if (!dst) return HANDLED(p,DDERR_SURFACELOST);
+    if (dst->buffer_kind) return HANDLED(p,DDERR_INVALIDOBJECT);
     if (p->IsClipped || (p->dwFlags&DDBLT_WAIT && p->dwFlags&DDBLT_DONOTWAIT) ||
         p->bltFX.dwSize!=sizeof p->bltFX) return HANDLED(p,DDERR_UNSUPPORTED);
     flags=p->dwFlags&~(DDBLT_WAIT|DDBLT_DONOTWAIT);
@@ -311,6 +375,7 @@ static DWORD APIENTRY blt(DD_BLTDATA *p)
     } else if (flags==DDBLT_ROP && p->bltFX.dwROP==SRCCOPY && p->lpDDSrcSurface) {
         src=j19_lookup(d,p->lpDD,p->lpDDSrcSurface);
         if (!src) return HANDLED(p,DDERR_SURFACELOST);
+        if (src->buffer_kind) return HANDLED(p,DDERR_INVALIDOBJECT);
         if (src->alpha!=dst->alpha) return HANDLED(p,DDERR_INVALIDPIXELFORMAT);
         if (!area(src,&p->rSrc,&from)) return HANDLED(p,DDERR_INVALIDRECT);
         if (from.right-from.left!=to.right-to.left || from.bottom-from.top!=to.bottom-to.top)
@@ -339,6 +404,7 @@ static DWORD APIENTRY status(DD_GETBLTSTATUSDATA *p)
     d=active(p->lpDD);
     s=j19_lookup(d,p->lpDD,p->lpDDSurface);
     if (!s) return HANDLED(p,DDERR_SURFACELOST);
+    if (s->buffer_kind) return HANDLED(p,DDERR_INVALIDOBJECT);
     if (p->dwFlags==DDGBS_CANBLT) {
         if (s->locked) return HANDLED(p,DDERR_SURFACEBUSY);
         return HANDLED(p,j19_ready(d,NULL,FALSE));
@@ -370,6 +436,7 @@ BOOL APIENTRY DrvGetDirectDrawInfo(DHPDEV p,DD_HALINFO *h,DWORD *heaps,
     if (j19_d3d_available(d)) {
         h->vmiData.dwTextureAlign=64;
         j19_d3d_info(h);
+        if (d->render->buffer) h->lpD3DBufCallbacks=&buffers;
     }
     return TRUE;
 }

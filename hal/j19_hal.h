@@ -21,7 +21,7 @@ typedef struct {
     DD_SURFACE_LOCAL *local;
     DD_SURFACE_GLOBAL *global;
     DD_DIRECTDRAW_LOCAL *client;
-    unsigned runtime_id;
+    unsigned runtime_id, buffer_kind;
 } j19_surface;
 
 typedef struct {

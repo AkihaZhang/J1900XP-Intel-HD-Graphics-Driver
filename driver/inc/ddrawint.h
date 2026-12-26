@@ -21,7 +21,8 @@ typedef struct { DD_DIRECTDRAW_GLOBAL *lpGbl; } DD_DIRECTDRAW_LOCAL;
 typedef struct {
     DWORD dwBlockSizeY, dwBlockSizeX;
     ULONG_PTR fpVidMem;
-    LONG lPitch, yHint, xHint;
+    union { LONG lPitch; DWORD dwLinearSize; };
+    LONG yHint, xHint;
     DWORD wHeight, wWidth;
     ULONG_PTR dwReserved1;
     DDPIXELFORMAT ddpfSurface;
@@ -140,13 +141,22 @@ typedef struct {
     DDSCAPS ddsCaps;
     DWORD extended[45];
 } DDNTCORECAPS;
+typedef struct {
+    DWORD dwSize, dwFlags;
+    DWORD (APIENTRY *CanCreateD3DBuffer)(DD_CANCREATESURFACEDATA *);
+    DWORD (APIENTRY *CreateD3DBuffer)(DD_CREATESURFACEDATA *);
+    DWORD (APIENTRY *DestroyD3DBuffer)(DD_DESTROYSURFACEDATA *);
+    DWORD (APIENTRY *LockD3DBuffer)(DD_LOCKDATA *);
+    DWORD (APIENTRY *UnlockD3DBuffer)(DD_UNLOCKDATA *);
+} DD_D3DBUFCALLBACKS;
 typedef struct _DD_HALINFO {
     DWORD dwSize;
     VIDEOMEMORYINFO vmiData;
     DDNTCORECAPS ddCaps;
     DWORD (APIENTRY *GetDriverInfo)(DD_GETDRIVERINFODATA *);
     DWORD dwFlags;
-    PVOID lpD3DGlobalDriverData, lpD3DHALCallbacks, lpD3DBufCallbacks;
+    PVOID lpD3DGlobalDriverData, lpD3DHALCallbacks;
+    DD_D3DBUFCALLBACKS *lpD3DBufCallbacks;
 } DD_HALINFO;
 
 typedef struct {

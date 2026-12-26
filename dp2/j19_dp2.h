@@ -38,7 +38,7 @@ typedef struct j19_dp2_triangle {
 enum j19_dp2_status {
     J19_DP2_OK, J19_DP2_ARGUMENT, J19_DP2_TRUNCATED, J19_DP2_UNSUPPORTED,
     J19_DP2_BAD_COUNT, J19_DP2_BAD_STATE, J19_DP2_STREAM,
-    J19_DP2_VERTEX_RANGE, J19_DP2_CAPACITY
+    J19_DP2_VERTEX_RANGE, J19_DP2_CAPACITY, J19_DP2_NO_BUFFER, J19_DP2_BUFFER_BUSY
 };
 
 /* Immutable, disjoint, already captured slices. Offsets start at each slice's
@@ -110,6 +110,7 @@ static inline unsigned j19_stage_mode(const j19_dp2_state *s,const j19_dp2_textu
 
 typedef struct j19_dp2_context {
     j19_u32 width, height, stream_stride;
+    j19_u32 stream_handle, stream_offset, index_handle, index_stride;
     j19_u32 shader_fvf; /* 0 = supplied by caller, UINT_MAX = explicitly unbound */
     j19_dp2_rect viewport;
     j19_dp2_state state;
@@ -157,4 +158,16 @@ int j19_dp2_decode_events(j19_dp2_context *ctx,
                           const unsigned char *vertices, j19_u32 vertex_bytes,
                           j19_u32 fvf, j19_dp2_event *out, j19_u32 capacity,
                           j19_u32 *written, j19_u32 *offset);
+
+/* Private immutable copies, valid for both passes. A null data pointer
+ * marks a temporarily locked or unavailable buffer. Only handles persist. */
+enum { J19_VERTEX_BUFFER=1, J19_INDEX_BUFFER=2, J19_BUFFER_LIMIT=8 };
+typedef struct j19_dp2_buffer {
+    j19_u32 handle, kind, bytes;
+    const unsigned char *data;
+} j19_dp2_buffer;
+int j19_dp2_decode_streams(j19_dp2_context *,const unsigned char *,j19_u32,
+                           const unsigned char *,j19_u32,j19_u32,
+                           const j19_dp2_buffer *,j19_u32,
+                           j19_dp2_event *,j19_u32,j19_u32 *,j19_u32 *);
 #endif

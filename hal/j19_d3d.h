@@ -14,6 +14,9 @@ typedef struct j19_render {
     /* Resolve a token to a trusted immutable copy. Never use it as an address.
      * All returned copies must stay stable until the callback returns. */
     const unsigned char *(*capture)(j19_device *,unsigned,const void *,unsigned,unsigned);
+    /* Last complete private copy, zero at creation. Capture on Unlock
+     * after revoking any writable alias. Stable for both decode passes. */
+    const unsigned char *(*buffer)(j19_device *,j19_surface *);
     /* Allocate read-only, distinct, bound and pinned state pages. */
     BOOL (*acquire)(j19_device *,j19_gtt_handle *);
     void (*release)(j19_device *,j19_gtt_handle);

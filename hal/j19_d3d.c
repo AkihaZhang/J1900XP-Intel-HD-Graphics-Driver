@@ -69,8 +69,12 @@ void j19_d3d_forget(j19_device *d,j19_surface *s)
     if (!s->client || !s->runtime_id || !d->render) return;
     for (unsigned i=0;i<J19_CONTEXTS;i++) {
         j19_context *c=d->render->contexts+i;
-        if (c->client==s->client && c->owner==s->owner &&
-            c->dp2.texture.handle==s->runtime_id) c->dp2.texture.handle=0;
+        if (c->client!=s->client || c->owner!=s->owner) continue;
+        if (c->dp2.texture.handle==s->runtime_id) c->dp2.texture.handle=0;
+        if (c->dp2.stream_handle==s->runtime_id) {
+            c->dp2.stream_handle=c->dp2.stream_offset=c->dp2.stream_stride=0;
+        }
+        if (c->dp2.index_handle==s->runtime_id) c->dp2.index_handle=c->dp2.index_stride=0;
     }
     s->client=NULL;
     s->runtime_id=0;
@@ -277,8 +281,24 @@ static HRESULT decode(j19_context *c,const unsigned char *cmd,unsigned len,
     HRESULT hr;
     unsigned n;
     int rc;
+    j19_dp2_buffer views[J19_SURFACES];
+    unsigned used=0;
+    _Static_assert(J19_SURFACES<=J19_BUFFER_LIMIT,"buffer view capacity");
+    for (unsigned i=0;i<J19_SURFACES;i++) {
+        j19_surface *s=adapter->surfaces+i;
+        if (!s->buffer_kind || !s->runtime_id || s->client!=c->client ||
+            s->owner!=c->owner || j19_lookup(adapter,c->dd,s->local)!=s) continue;
+        j19_dp2_buffer *v=views+used++;
+        v->kind=s->buffer_kind;
+        v->handle=s->runtime_id;
+        v->bytes=s->bytes;
+        v->data=s->locked || !adapter->render->buffer ? NULL : adapter->render->buffer(adapter,s);
+    }
     j19_copy(&next,&c->dp2,sizeof next);
-    rc=j19_dp2_decode_events(&next,cmd,len,vb,bytes,fvf,adapter->render->events,J19_EVENTS,&n,error);
+    rc=j19_dp2_decode_streams(&next,cmd,len,vb,bytes,fvf,views,used,
+                              adapter->render->events,J19_EVENTS,&n,error);
+    if (rc==J19_DP2_NO_BUFFER) return DDERR_INVALIDOBJECT;
+    if (rc==J19_DP2_BUFFER_BUSY) return DDERR_SURFACEBUSY;
     if (rc==J19_DP2_UNSUPPORTED) return UNPARSED;
     if (rc==J19_DP2_CAPACITY) return DDERR_OUTOFMEMORY;
     if (rc!=J19_DP2_OK) return DDERR_INVALIDPARAMS;

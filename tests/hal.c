@@ -16,6 +16,7 @@ static j19_gtt_arena arena;
 static j19_queue queue;
 static j19_fence fence;
 static unsigned pixels[J19_SURFACES][SLOT_BYTES/4];
+static unsigned char frozen[J19_SURFACES][SLOT_BYTES];
 static unsigned now, pid, live, maps, jobs, fault, process_base, bad, epoch;
 
 static unsigned process(j19_device *d)
@@ -42,6 +43,7 @@ static BOOL allocate(j19_device *d,j19_surface *s)
     s->image.handle=h;
     s->offset=0x10000+i*SLOT_BYTES;
     j19_zero(pixels[i],s->bytes);
+    if (s->buffer_kind) j19_zero(frozen[i],s->bytes);
     ++live;
     return TRUE;
 fail_pin:
@@ -66,9 +68,18 @@ static ULONG_PTR map(j19_device *d,j19_surface *s,ULONG_PTR base,DWORD flags)
 }
 static void unmap(j19_device *d,j19_surface *s)
 {
-    (void)d; (void)s;
     if (!maps) ++bad;
     else --maps;
+    unsigned i=index_of(d,s);
+    if (s->buffer_kind && s->locked) j19_copy(frozen[i],pixels[i],s->bytes);
+}
+static const unsigned char *buffer_copy(j19_device *d,j19_surface *s)
+{
+    if (!s->buffer_kind || s->locked || s->bytes>SLOT_BYTES || s->owner!=pid) {
+        ++bad;
+        return NULL;
+    }
+    return frozen[index_of(d,s)];
 }
 static BOOL snapshot(j19_device *d,j19_surface *v,j19_blt_surface *b)
 {
@@ -221,6 +232,7 @@ DWORD APIENTRY fixture(unsigned action,unsigned arg,unsigned *out)
             arg=4;
             d->render=&render;
             render.mode=J19_CONSTANT_ABSOLUTE; render.urb_kb=16;
+            render.buffer=buffer_copy;
             render.acquire=acquire_page; render.release=release_page;
             render.capture=capture; render.prepare=prepare_plan;
         }

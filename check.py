@@ -23,6 +23,7 @@ for test, sources in {
               'gen7draw/j19_target.c','gen7pipe/j19_pipe.c'],
     'pipe': ['gtt/j19_gtt.c','dp2/j19_dp2.c','gen7draw/j19_target.c','gen7draw/j19_draw.c',
              'gen7pipe/j19_pipe.c','gen7pipe/test_pipe.c'],
+    'buffers': ['dp2/j19_dp2.c','dp2/test_buffers.c'],
     'dp2': ['dp2/j19_dp2.c','dp2/test_dp2.c'],
     'draw': ['dp2/j19_dp2.c','gen7draw/j19_draw.c','gen7draw/test_draw.c']
 }.items():
@@ -34,7 +35,9 @@ for test, sources in {
 if os.environ.get("J19_GENXML"):
     run(sys.executable,"tests/check_genxml.py",os.environ["J19_GENXML"],"build/engine.fixture","build/texture.fixture")
 for script in ['compat/check_xp.py','compat/test_chain.py','preflight/test_preflight.py',
-               'tests/test_driver.py','tests/test_blit.py','tests/test_tools.py','tests/test_hal.py','tests/test_ddraw.py','tests/test_d3dhal.py','tests/test_eu.py','tests/test_trace.py','vbecheck/test_vbe.py']:
+               'tests/test_driver.py','tests/test_blit.py','tests/test_tools.py','tests/test_hal.py',
+               'tests/test_ddraw.py','tests/test_d3dhal.py','tests/test_buffers.py','tests/test_eu.py',
+               'tests/test_trace.py','vbecheck/test_vbe.py']:
     run(sys.executable,script)
 inf=Path('build/j19.inf').read_text('ascii')
 assert 'Models,NTx86.5.1,NTx86.5.2' in inf
