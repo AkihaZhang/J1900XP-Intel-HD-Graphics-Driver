@@ -66,13 +66,13 @@ static const char *software_hint(const char *s)
 static int run(void);
 void __cdecl start(void)
 {
-    char name[]=REPORT_BASE "-000.txt";
+    static char name[]=REPORT_BASE "-000.txt";
     const char *file=REPORT_BASE ".txt";
     for (UINT i=0; i<1000; ++i) {
         if (i) {
-            name[7]=(char)('0'+i/100);
-            name[8]=(char)('0'+i/10%10);
-            name[9]=(char)('0'+i%10);
+            name[sizeof(REPORT_BASE)+0]=(char)('0'+i/100);
+            name[sizeof(REPORT_BASE)+1]=(char)('0'+i/10%10);
+            name[sizeof(REPORT_BASE)+2]=(char)('0'+i%10);
             file=name;
         }
         report=CreateFileA(file, GENERIC_WRITE, FILE_SHARE_READ, NULL,

@@ -53,6 +53,10 @@ SURFACE_METHODS = {2: ("Release", 1), 13: ("LockRect", 4), 14: ("UnlockRect", 1)
 
 
 class MockXP:
+    report_base="j19d3d"
+    verdict="hal_hwvp_triangle"
+    samples=8
+    primitive="DrawPrimitiveUP"
     def __init__(self, pe, case):
         self.case = case
         self.exit_code = None
@@ -117,7 +121,7 @@ class MockXP:
             self.uc.emu_stop()
         elif name == "CreateFileA":
             idx = self.calls.count("CreateFileA") - 1
-            expected = "j19d3d-%03d.txt" % idx if idx else "j19d3d.txt"
+            expected = self.report_base+("-%03d.txt" % idx if idx else ".txt")
             check(self.string(a[0]) == expected and a[4] == 1, "expected CREATE_NEW")
             return 0xffffffff if self.case == "existing" and idx < 102 else FILE
         elif name == "GetLastError":
@@ -242,16 +246,16 @@ class MockXP:
         check(not self.live, (self.case, "COM objects leaked", self.live))
         check("PRIVATE" not in log and "GPU execution=UNVERIFIED" in log, log)
         if self.case in ("no_hal", "swvp", "no_dll"):
-            check("DrawPrimitiveUP" not in self.calls, self.calls)
+            check(self.primitive not in self.calls, self.calls)
         if self.case in ("pass", "xp_sp2", "xp_sp1", "vista_sp2", "wow64"):
-            check(log.count(" OK\r\n") == 8 and "readback_pitch=320" in log, log)
-            check("hal_hwvp_triangle=PASS" in log, log)
+            check(log.count(" OK\r\n") == self.samples and "readback_pitch=320" in log, log)
+            check(self.verdict+"=PASS" in log, log)
             accepted = int(self.case in ("pass", "xp_sp2"))
             check(f"XP_SP2_OR_SP3_X86={accepted}" in log, log)
             check(f"suspect_or_inconsistent={1 - accepted}" in log, log)
         if self.case == "bad_pixel":
-            check(log.count("MISMATCH") == 1 and log.count(" OK\r\n") == 7, log)
-        if "DrawPrimitiveUP" in self.calls:
+            check(log.count("MISMATCH") == 1 and log.count(" OK\r\n") == self.samples-1, log)
+        if self.primitive in self.calls:
             check(self.calls.count("EndScene") == 1, self.calls)
         if "LockRect" in self.calls:
             check(self.calls.count("UnlockRect") == 1, self.calls)
