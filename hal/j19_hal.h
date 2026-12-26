@@ -61,7 +61,7 @@ struct j19_device {
     unsigned width, height, pitch, bpp, budget, used;
     j19_gtt_handle status;
     j19_flow flow;
-    unsigned last_serial, submitted, enabled, lost;
+    unsigned last_serial, submitted, enabled, lost, retiring;
     j19_surface surfaces[J19_SURFACES];
     j19_surface *writing, *reading;
     unsigned sampled; /* slot mask, held until all jobs retire */
@@ -76,6 +76,7 @@ static inline void j19_copy(void *dst,const void *src,unsigned n) {
     while (n--) *d++=*s++;
 }
 #define HANDLED(p,hr) ((p)->ddRVal=(hr),1u)
+BOOL j19_shutdown(DHPDEV);
 j19_device *j19_from_pdev(DHPDEV);
 j19_surface *j19_lookup(j19_device *,DD_DIRECTDRAW_GLOBAL *,DD_SURFACE_LOCAL *);
 HRESULT j19_dispatch(j19_device *,j19_surface *,j19_surface *,const j19_job *const *,unsigned);

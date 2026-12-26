@@ -194,6 +194,22 @@ class Callbacks(unittest.TestCase):
             assert h.uc.mem_read(p,len(expected))==expected
             assert not h.unlock(1) and not h.destroy(1)
             h.close()
+    def test_disable_after_grant_loss(self):
+        # A receipt unpin must prevent new work without hiding the owner
+        # from teardown. Keep mappings pinned across an uncertain stop.
+        h=Hal()
+        assert not h.create(0) and not h.create(1)
+        assert not h.lock(1)[0] and not h.blt(0,(0,0,2,2))
+        assert h.control(11)==1
+        assert h.status(0)==LOST
+        h.control(4,6)
+        h.call(h.disable,h.pdev)
+        assert h.stats()==(2,1,1,32768,1,0)
+        assert not h.call(h.enable,h.pdev,DD,SURF,PAL)
+        h.control(4)
+        h.close()
+        assert h.control(12)==1 and not h.call(h.enable,h.pdev,DD,SURF,PAL)
+
     def test_faults(self):
         for fault,elapsed in ((0,50),(5,1)):
             h=Hal()
@@ -212,5 +228,7 @@ class Callbacks(unittest.TestCase):
         h.call(h.disable,h.pdev)
         assert h.stats()==(1,0,1,16384,1,0) # unconfirmed stop: no reuse
         assert h.step()==LOST
+        h.control(4)
+        h.close()
 
 if __name__=='__main__': unittest.main(verbosity=2)

@@ -123,8 +123,8 @@ BOOL APIENTRY DrvAssertMode(DHPDEV handle, BOOL on) {
     Screen *s=(Screen*)handle;
     VIDEO_MODE v;
     v.RequestedMode=s->mode.ModeIndex|VIDEO_MODE_MAP_MEM_LINEAR;
-    DrvDisableDirectDraw(handle);
     s->active=FALSE;
+    if (!j19_shutdown(handle)) return FALSE;
     if (on) {
         s->active=request(s->port,IOCTL_VIDEO_SET_CURRENT_MODE,&v,sizeof v,NULL,0);
         return s->active;

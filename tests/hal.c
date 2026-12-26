@@ -269,6 +269,8 @@ DWORD APIENTRY fixture(unsigned action,unsigned arg,unsigned *out)
         out[3]=bank.done[0][0]; out[4]=bank.done[1][0]; out[5]=d->submitted;
         out[6]=d->flow.fault;
         return 1;
+    case 11: return j19_gtt_unpin(&arena,d->status)==J19_GTT_OK;
+    case 12: return j19_gtt_pin(&arena,d->status)==J19_GTT_OK;
     default: return 0;
     }
 }

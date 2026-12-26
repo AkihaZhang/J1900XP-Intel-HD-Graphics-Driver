@@ -13,7 +13,10 @@ j19_device *j19_from_pdev(DHPDEV p)
         j19_gtt_describe(d->arena,d->status,&status) || !status.writable ||
         status.gpu_base!=d->flow.address || status.requested_bytes<4096 || (d->bpp!=2 && d->bpp!=4) || !d->budget || d->used>d->budget ||
         !d->width || !d->height || d->pitch>32767 || (d->pitch&63) ||
-        d->width>d->pitch/d->bpp || d->height>32767) return NULL;
+        d->width>d->pitch/d->bpp || d->height>32767) {
+        if (d && d->enabled) d->lost=TRUE;
+        return NULL;
+    }
     return d;
 }
 
@@ -375,7 +378,7 @@ BOOL APIENTRY DrvEnableDirectDraw(DHPDEV p,DD_CALLBACKS *dd,
                                   DD_SURFACECALLBACKS *s,DD_PALETTECALLBACKS *pal)
 {
     j19_device *d=j19_from_pdev(p);
-    if (!d || d->lost || d->enabled || !dd || !s || !pal) return FALSE;
+    if (!d || d->lost || d->enabled || d->retiring || !dd || !s || !pal) return FALSE;
     if (d->render && !j19_d3d_attach(d)) return FALSE;
     j19_zero(dd,sizeof *dd); j19_zero(s,sizeof *s); j19_zero(pal,sizeof *pal);
     dd->dwSize=sizeof *dd; dd->dwFlags=0x22;
@@ -388,16 +391,26 @@ BOOL APIENTRY DrvEnableDirectDraw(DHPDEV p,DD_CALLBACKS *dd,
     return TRUE;
 }
 
-VOID APIENTRY DrvDisableDirectDraw(DHPDEV p)
+/* Teardown must be reachable even after the active grant is revoked. The
+ * link, owner and ops outlive every outstanding mapping and stop retry. */
+BOOL j19_shutdown(DHPDEV p)
 {
-    j19_device *d=j19_from_pdev(p);
+    j19_device *d=p?((j19_link *)p)->device:NULL;
     unsigned i;
-    if (!d || !d->enabled) return;
-    d->enabled=FALSE;
-    j19_d3d_detach(d);
-    if (!d->ops->quiesce(d)) {
+    if (!d || (!d->enabled && !d->retiring)) return TRUE;
+    if (d->enabled) {
+        if (!j19_from_pdev(p)) d->lost=TRUE;
+        d->enabled=FALSE;
+        d->retiring=TRUE;
+        j19_d3d_detach(d);
+    }
+    if (!d->ops || !d->ops->quiesce || !d->ops->quiesce(d) ||
+        !d->arena || d->arena->epoch!=d->flow.epoch ||
+        !d->ops->unmap || !d->ops->release) {
+        /* Leave all pins with the owner and allow another stop attempt.
+         * Never release an old grant through a different arena epoch. */
         d->lost=TRUE;
-        return;
+        return FALSE;
     }
     j19_d3d_retire(d);
     /* An abort with a possibly outstanding tail needs a fresh hardware
@@ -413,4 +426,11 @@ VOID APIENTRY DrvDisableDirectDraw(DHPDEV p)
         j19_zero(s,sizeof *s);
     }
     d->used=0;
+    d->retiring=FALSE;
+    return TRUE;
+}
+
+VOID APIENTRY DrvDisableDirectDraw(DHPDEV p)
+{
+    (void)j19_shutdown(p);
 }

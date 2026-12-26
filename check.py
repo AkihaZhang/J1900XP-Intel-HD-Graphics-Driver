@@ -17,6 +17,7 @@ for test, sources in {
     'target': ['gtt/j19_gtt.c','gen7draw/j19_target.c','gen7draw/test_target.c'],
     'submit': ['gen7/j19_blt.c','submit/j19_submit.c','submit/test_submit.c'],
     'blt': ['gen7/j19_blt.c','gen7/test_blt.c'],
+    'port':['engine/j19_port.c','engine/j19_flow.c','engine/test_port.c','gtt/j19_gtt.c'],
     'engine':['engine/j19_engine.c','engine/j19_flow.c','engine/test_engine.c',
               'ddraw/j19_dd.c','gtt/j19_gtt.c','gen7/j19_blt.c','gen7draw/j19_draw.c',
               'gen7draw/j19_target.c','gen7pipe/j19_pipe.c'],

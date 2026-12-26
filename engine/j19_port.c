@@ -112,32 +112,44 @@ int j19_port_post(j19_port *p,const j19_flow *q,const j19_post *post)
     if (again!=head) return fail(p,J19_PORT_ORDER);
     /* After this point even a failed write may have published the batch. */
     p->busy=job->engine;
+    p->published=post->tail; p->progress=0;
     if (!p->io->tail(p->cookie,mmio[ix]+TAIL,post->tail) ||
         !p->io->read(p->cookie,mmio[ix]+TAIL,&actual) || actual!=post->tail)
         return fail(p,J19_PORT_KICK);
     return 1;
 }
+/* A post is shorter than one ring and cannot cross the end twice.
+ * Check both observations against the submitted span and each other. */
+static int advanced(j19_port *p,const j19_cursor *r,U head)
+{
+    U offset=head&4095, distance=(offset-r->tail)&4095;
+    U wraps=(r->wraps+(offset<r->tail))&0x7ff;
+    if ((head>>21)!=wraps || distance<p->progress ||
+        distance>((p->published-r->tail)&4095)) return fail(p,J19_PORT_ORDER);
+    p->progress=distance;
+    return 1;
+}
 int j19_port_sample(j19_port *p,const j19_flow *q,U engine,j19_sample *s)
 {
-    U ix,head,wraps,tail,offset;
+    U ix,head,tail,offset;
     if (!p || p->state!=J19_PORT_READY) return 0;
     if (!s || p->busy!=engine || !current(p,q,engine)) return fail(p,J19_PORT_ORDER);
     ix=engine-1;
     j19_cursor *r=p->cursor+ix;
-    tail=q->tail[ix];
+    tail=p->published;
+    if (tail!=q->tail[ix]) return fail(p,J19_PORT_ORDER);
     /* Bracket the receipt reads with ownership and configuration checks.
      * The owner guarantees lifetime even when a device is being revoked. */
-    if (!check(p,q,ix,tail,&head) || !load(p,ix,&s->serial,&s->epoch) ||
-        !check(p,q,ix,tail,&head) || !load(p,ix,&s->serial_again,&s->epoch_again))
+    if (!check(p,q,ix,tail,&head) || !advanced(p,r,head) ||
+        !load(p,ix,&s->serial,&s->epoch) ||
+        !check(p,q,ix,tail,&head) || !advanced(p,r,head) ||
+        !load(p,ix,&s->serial_again,&s->epoch_again))
         return 0;
     offset=head&4095;
-    wraps=(r->wraps+(offset<r->tail))&0x7ff;
-    if ((head>>21)!=wraps || ((offset-r->tail)&4095)>((tail-r->tail)&4095))
-        return fail(p,J19_PORT_ORDER);
     s->head=offset; s->engine=engine;
     if (offset==tail && s->serial==p->next && s->serial_again==s->serial &&
         s->epoch==p->epoch && s->epoch_again==s->epoch) {
-        r->tail=tail; r->wraps=wraps;
+        r->tail=tail; r->wraps=head>>21;
         p->busy=0; ++p->next;
     }
     return 1;

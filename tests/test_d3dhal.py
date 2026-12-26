@@ -397,6 +397,18 @@ class Driver3D(unittest.TestCase):
         assert not d.destroy(2) and d.summary()==(3,0,0)
         d.close()
 
+    def test_render_shutdown(self):
+        d=D3D()
+        c=d.new()
+        assert d.draw(c,STATES+TRI*2)==(0,0) and d.summary()==(2,2,2)
+        assert d.control(11)==1
+        d.control(4,6)
+        d.call(d.disable,d.pdev)
+        assert d.end_context(c,0x200)==INVALID
+        assert d.summary()==(2,2,2) and d.stats()==(1,0,0,16384,1,0)
+        d.control(4)
+        d.close()
+        assert d.summary()==(2,0,0)
     def test_engine_order(self):
         def progress():
             assert d.control(10)

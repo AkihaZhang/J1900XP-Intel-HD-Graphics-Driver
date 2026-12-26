@@ -36,6 +36,7 @@ typedef struct {
     j19_gtt_handle receipts;
     j19_cursor cursor[2];
     unsigned epoch, next, busy, state;
+    unsigned published, progress; /* private tail and forward byte distance */
 } j19_port;
 
 /* A fresh zeroed port, zeroed receipt page and fresh epoch only. The
