@@ -1,0 +1,279 @@
+/* Synthetic owner for the exact HAL objects linked into j19disp.dll.
+ * This file and the CPU queue never enter the installed driver. */
+#include "../hal/j19_d3d.h"
+#include "../submit/j19_submit.h"
+enum { SLOT_BYTES=65536, RING=0x100000, STATUS=0x101000 };
+static j19_link link;
+static j19_device device;
+static j19_render render;
+static unsigned char snapshots[4][65536];
+static unsigned lengths[4], owner[4], planned, pages, posts;
+static unsigned rings[2][1024], tails[2], done[2][2];
+static unsigned upload[J19_EVENTS][J19_DRAW_STORAGE/4];
+static j19_gtt_arena arena;
+static j19_queue queue;
+static j19_fence fence;
+static unsigned pixels[J19_SURFACES][SLOT_BYTES/4];
+static unsigned now, pid, live, maps, jobs, fault, process_base, bad, epoch;
+
+static unsigned process(j19_device *d)
+{
+    (void)d;
+    return pid;
+}
+static unsigned index_of(j19_device *d,j19_surface *s)
+{
+    return (unsigned)(s-d->surfaces);
+}
+static BOOL allocate(j19_device *d,j19_surface *s)
+{
+    unsigned i=index_of(d,s), n=(s->bytes+4095)>>12;
+    j19_gtt_handle h;
+    j19_gtt_entry plan[SLOT_BYTES/4096];
+    if (s->bytes>SLOT_BYTES || j19_gtt_alloc(d->arena,s->bytes,4096,&h)) return FALSE;
+    if (fault==1 || j19_gtt_bind(d->arena,h,0x3000+i*16,n,1)) goto fail_bind;
+    if (fault==2 || j19_gtt_pin(d->arena,h)) goto fail_pin;
+    if (j19_gtt_plan(d->arena,h,0,n,plan,SLOT_BYTES/4096)) {
+        j19_gtt_unpin(d->arena,h);
+        goto fail_pin;
+    }
+    s->image.handle=h;
+    s->offset=0x10000+i*SLOT_BYTES;
+    j19_zero(pixels[i],s->bytes);
+    ++live;
+    return TRUE;
+fail_pin:
+    j19_gtt_unbind(d->arena,h);
+fail_bind:
+    j19_gtt_release(d->arena,h);
+    return FALSE;
+}
+static void release(j19_device *d,j19_surface *s)
+{
+    j19_gtt_handle h=s->image.handle;
+    if (!live || j19_gtt_unpin(d->arena,h) || j19_gtt_unbind(d->arena,h) ||
+        j19_gtt_release(d->arena,h)) ++bad;
+    else --live;
+}
+static ULONG_PTR map(j19_device *d,j19_surface *s,ULONG_PTR base,DWORD flags)
+{
+    (void)flags;
+    if (!pid || pid!=s->owner || base!=process_base) return 0;
+    ++maps;
+    return fault==3 ? 0x90000000u : (ULONG_PTR)pixels[index_of(d,s)];
+}
+static void unmap(j19_device *d,j19_surface *s)
+{
+    (void)d; (void)s;
+    if (!maps) ++bad;
+    else --maps;
+}
+static BOOL snapshot(j19_device *d,j19_surface *v,j19_blt_surface *b)
+{
+    j19_gtt_region g;
+    if (j19_gtt_describe(d->arena,v->image.handle,&g)) return FALSE;
+    b->gpu_base=g.gpu_base; b->mapped_bytes=g.mapped_bytes; b->gtt_bytes=g.gtt_bytes;
+    b->width=v->image.width; b->height=v->image.height;
+    b->pitch_bytes=v->image.pitch; b->format=v->image.format;
+    return TRUE;
+}
+static HRESULT blt(j19_device *d,j19_surface *dst,j19_surface *src,
+                   const j19_job *job)
+{
+    const unsigned *cmd=job->ring;
+    unsigned n=job->length-4;
+    if (job->engine!=J19_BCS || job->serial!=d->submitted+1 || job->epoch!=epoch ||
+        cmd[n]!=0x13004002 || cmd[n+1]!=(job->address|4) ||
+        cmd[n+2]!=job->serial || cmd[n+3]!=epoch) return DDERR_SURFACELOST;
+    j19_blt_surface b;
+    j19_blt_rect r;
+    unsigned sx=cmd[5]&65535, sy=cmd[5]>>16;
+    if (fault==4) return DDERR_WASSTILLDRAWING;
+    if (n!=(src?8u:6u) || d->writing || !snapshot(d,dst,&b) ||
+        j19_submit_init(&queue,&b,RING,STATUS,50)) return DDERR_SURFACELOST;
+    r.x=cmd[2]&65535; r.y=cmd[2]>>16;
+    r.width=(cmd[3]&65535)-r.x; r.height=(cmd[3]>>16)-r.y;
+    if (!src) {
+        if (j19_submit_fill(&queue,r,cmd[5],now,&fence)) return DDERR_SURFACELOST;
+    } else if (src==dst) {
+        if (j19_submit_copy(&queue,r,sx,sy,now,&fence)) return DDERR_SURFACELOST;
+    } else if (!snapshot(d,src,&b) || j19_submit_set_source(&queue,&b) ||
+               j19_submit_transfer(&queue,r,sx,sy,now,&fence)) return DDERR_SURFACELOST;
+    for (unsigned i=0;i<n;i++) if (cmd[i]!=queue.ring[i]) return DDERR_SURFACELOST;
+    ++jobs;
+    if (fault==5) queue.ring[4]^=4096;
+    return DD_OK;
+}
+static unsigned milliseconds(j19_device *d) { (void)d; return now; }
+static BOOL post(j19_device *d,const j19_post *p)
+{
+    unsigned ix=p->engine-1;
+    if (ix>=2 || p->start!=tails[ix] || p->count>J19_INLINE || (p->tail&7) ||
+        (p->start+p->pad+p->count*4)%4096!=p->tail) return FALSE;
+    unsigned at=p->start/4;
+    for (unsigned k=0;k<p->pad/4;k++) rings[ix][at++]=0;
+    at%=1024;
+    if (at+p->count>1024) return FALSE;
+    for (unsigned k=0;k<p->count;k++) rings[ix][at++]=p->words[k];
+    tails[ix]=p->tail;
+    ++posts;
+    return fault!=12 && !(fault==13 && d->flow.index);
+}
+static BOOL sample(j19_device *d,unsigned engine,BOOL wait,j19_sample *s)
+{
+    unsigned ix=engine-1;
+    if (ix>=2 || fault==11) return FALSE;
+    const j19_job *j=d->flow.jobs+d->flow.index;
+    if (wait || fault==15) {
+        if (!render.count) {
+            j19_surface *dst=d->writing, *src=d->reading;
+            if (dst==src) src=NULL;
+            if (j19_submit_step_pair(&queue,now,pixels[index_of(d,dst)],dst->bytes,
+                    src?pixels[index_of(d,src)]:NULL,src?src->bytes:0) ||
+                j19_submit_poll(&queue,fence,now)) return FALSE;
+        }
+        /* For 3D the only thing simulated here is status writeback.
+         * Read it from the staged packet, never from expected results. */
+        unsigned at=(tails[ix]/4+1024-j->length)%1024;
+        const unsigned *data=rings[ix]+at;
+        if (j->engine==J19_RCS) {
+            const j19_batch *b=&render.plan[d->flow.index].batch;
+            if (data[0]!=0x18800000 || data[1]!=b->pipe.base+4096) return FALSE;
+            data=upload[d->flow.index]+1024+b->count-4;
+            if (data[0]!=j->address) return FALSE;
+            done[ix][0]=data[1]; done[ix][1]=data[2];
+        } else {
+            if (data[j->length-3]!=(j->address|4)) return FALSE;
+            done[ix][0]=data[j->length-2]; done[ix][1]=data[j->length-1];
+        }
+    }
+    s->engine=engine;
+    s->head=tails[ix];
+    s->serial=s->serial_again=done[ix][0];
+    s->epoch=s->epoch_again=done[ix][1];
+    if (fault==14) s->serial_again++;
+    return TRUE;
+}
+static BOOL quiesce(j19_device *d)
+{
+    if (fault==6) return FALSE;
+    if (!render.count && d->writing && j19_submit_recover(&queue)) return FALSE;
+    return TRUE;
+}
+static const j19_backend ops={process,allocate,release,map,unmap,blt,milliseconds,post,sample,quiesce};
+
+static const unsigned char *capture(j19_device *d,unsigned kind,const void *token,
+                                     unsigned off,unsigned n)
+{
+    unsigned i=kind-1;
+    if (i>=4 || (unsigned)token!=0x90000000u+kind || owner[i]!=d->ops->process(d) ||
+        off>lengths[i] || n>lengths[i]-off) return NULL;
+    return snapshots[i]+off;
+}
+static BOOL acquire_page(j19_device *d,j19_gtt_handle *h)
+{
+    if (fault==7 || (fault==8 && pages) || j19_gtt_alloc(d->arena,J19_DRAW_STORAGE,4096,h)) return FALSE;
+    if (j19_gtt_bind(d->arena,*h,0x4000+pages*J19_DRAW_PAGES,J19_DRAW_PAGES,0)) goto bind_error;
+    if (j19_gtt_pin(d->arena,*h)) goto pin_error;
+    ++pages;
+    return TRUE;
+pin_error:
+    j19_gtt_unbind(d->arena,*h);
+bind_error:
+    j19_gtt_release(d->arena,*h);
+    return FALSE;
+}
+static void release_page(j19_device *d,j19_gtt_handle h)
+{
+    if (!pages || j19_gtt_unpin(d->arena,h) || j19_gtt_unbind(d->arena,h) ||
+        j19_gtt_release(d->arena,h)) ++bad;
+    else --pages;
+}
+static HRESULT prepare_plan(j19_device *d,j19_surface *t,const j19_plan *plans,unsigned n)
+{
+    (void)t;
+    if (!n || plans!=render.plan || d->writing || fault==10) return DDERR_SURFACELOST;
+    if (fault==9) return DDERR_WASSTILLDRAWING;
+    for (unsigned i=0,k=0;i<n;i++) {
+        if (plans[i].kind!=J19_DP2_DRAW) continue;
+        if (!j19_engine_image(&arena,render.state[k++],&plans[i].batch,&plans[i].job,
+                              upload[i],sizeof upload[i])) return DDERR_SURFACELOST;
+    }
+    for (unsigned i=0;i<n;i++)
+        if (plans[i].job.epoch!=epoch || plans[i].job.serial!=d->submitted+1+i)
+            return DDERR_SURFACELOST;
+    planned+=n;
+    return DD_OK;
+}
+DWORD APIENTRY fixture(unsigned action,unsigned arg,unsigned *out)
+{
+    j19_device *d=&device;
+    switch (action) {
+    case 0:
+        if (live || maps || pages || d->enabled || (arg!=4 && arg!=2 && arg!=32) ||
+            j19_gtt_init(&arena,++epoch,RING,0x200000) ||
+            j19_gtt_reserve(&arena,RING,8192)) return 0;
+        j19_zero(d,sizeof *d);
+        d->ops=&ops; d->arena=&arena;
+        if (j19_gtt_alloc(&arena,4096,4096,&d->status) ||
+            j19_gtt_bind(&arena,d->status,0x2000,1,1) ||
+            j19_gtt_pin(&arena,d->status) ||
+            j19_flow_init(&d->flow,&arena,d->status,0,0,50)) return 0;
+        posts=tails[0]=tails[1]=0;
+        j19_zero(done,sizeof done);
+        planned=0;
+        j19_zero(lengths,sizeof lengths);
+        if (arg==32) {
+            arg=4;
+            d->render=&render;
+            render.mode=J19_CONSTANT_ABSOLUTE; render.urb_kb=16;
+            render.acquire=acquire_page; render.release=release_page;
+            render.capture=capture; render.prepare=prepare_plan;
+        }
+        d->bpp=arg; d->width=800; d->height=600; d->pitch=800*arg;
+        d->budget=SLOT_BYTES*J19_SURFACES;
+        pid=77; now=jobs=fault=bad=0;
+        link.device=d;
+        process_base=(unsigned)pixels-0x10000;
+        out[0]=(unsigned)&link; out[1]=(unsigned)DrvGetDirectDrawInfo;
+        out[2]=(unsigned)DrvEnableDirectDraw; out[3]=(unsigned)DrvDisableDirectDraw;
+        out[4]=process_base;
+        return 1;
+    case 1: now+=arg; return j19_ready(d,NULL,TRUE);
+    case 2:
+        out[0]=live; out[1]=maps; out[2]=jobs; out[3]=d->used;
+        out[4]=d->lost; out[5]=d->enabled; out[6]=bad;
+        out[7]=(unsigned)queue.ring;
+        return 1;
+    case 3: pid=arg; return 1;
+    case 4: fault=arg; return 1;
+    case 5: { /* Test-only copy. Only an input snapshot index is exposed to DP2. */
+        unsigned n=out[0];
+        if (!arg || arg>4 || n>65536) return 0;
+        j19_copy(snapshots[arg-1],out+1,n);
+        lengths[arg-1]=n;
+        owner[arg-1]=pid;
+        return 0x90000000u+arg;
+    }
+    case 6:
+        out[0]=planned; out[1]=pages; out[2]=render.count; out[3]=bad;
+        return 1;
+    case 7:
+        if (arg>=render.count) return 0;
+        return (unsigned)&render.plan[arg];
+    case 8:
+        if (arg>=render.count) return 0;
+        return (unsigned)&render.plan[arg].job;
+    case 9: {
+        if (arg>=render.count || render.plan[arg].kind!=J19_DP2_DRAW) return 0;
+        j19_copy(out,upload[arg],J19_DRAW_STORAGE);
+        return 1;
+    }
+    case 10:
+        out[0]=posts; out[1]=d->flow.index; out[2]=d->flow.count;
+        out[3]=done[0][0]; out[4]=done[1][0]; out[5]=d->submitted;
+        out[6]=d->flow.fault;
+        return 1;
+    default: return 0;
+    }
+}

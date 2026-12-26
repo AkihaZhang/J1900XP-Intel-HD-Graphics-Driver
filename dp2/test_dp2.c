@@ -93,6 +93,58 @@ static int batch(const B *c, U n, U bytes, U fvf, U cap)
     return rc;
 }
 
+static void test_indexed_topology(void)
+{
+    /* WDK examples, including a nonzero base, a repeated vertex and a
+     * non-DWORD aligned following command. All indices are WORDs. */
+    B strip[]={20,0,3,0,0,0, 1,0,3,0,6,0,4,0,5,0};
+    B fan[]={22,0,3,0,4,0, 3,0,0,0,1,0,2,0,5,0};
+    B mixed[]={20,0,2,0,0,0, 0,0,0,0,1,0,2,0, 22,0,1,0,1,0, 1,0,0,0,2,0};
+    static const U want[][3]={{1,3,6},{3,4,6},{6,4,5},{4,5,7},{5,6,7},{6,9,7}};
+    CHECK(!j19_dp2_init(&ctx,64,64));
+    for (U k=0;k<2;k++) {
+        B *packet=k?fan:strip;
+        U stride=k?16:20, fvf=k?0x42:0x44;
+        CHECK(!batch(packet,16,160,fvf,3) && count==3);
+        for (U i=0;i<3;i++) for (U j=0;j<3;j++)
+            CHECK(events[i].data.draw.vertex_offsets[j]==want[k*3+i][j]*stride);
+        for (U n=1;n<16;n++) CHECK(batch(packet,n,160,fvf,3)==J19_DP2_TRUNCATED);
+        CHECK(batch(packet,16,160,fvf,2)==J19_DP2_CAPACITY);
+        CHECK(batch(packet,16,k?159:139,fvf,3)==J19_DP2_VERTEX_RANGE);
+        packet[4]=packet[5]=255;
+        CHECK(batch(packet,16,160,fvf,3)==J19_DP2_VERTEX_RANGE);
+        packet[2]=packet[3]=255;
+        CHECK(batch(packet,16,160,fvf,3)==J19_DP2_TRUNCATED);
+    }
+    CHECK(!batch(mixed,sizeof mixed,64,0x42,3) && count==3);
+    CHECK(events[2].command_offset==14 && events[2].data.draw.vertex_offsets[0]==16);
+    mixed[25]=1;
+    CHECK(batch(mixed,sizeof mixed,64,0x42,3)==J19_DP2_VERTEX_RANGE && offset==14);
+}
+
+static void test_fixed_shader(void)
+{
+    B vs[]={47,0,1,0,D(0x42),56,0,1,0,D(0)};
+    B um[]={50,0,1,0,D(0),D(16),52,0,1,0,D(4),D(0),D(1)};
+    CHECK(!j19_dp2_init(&ctx,64,64));
+    CHECK(!batch(vs,sizeof vs,0,0x42,0));
+    CHECK(!batch(um,sizeof um,48,0x42,1) && count==1);
+    vs[12]=7;
+    CHECK(batch(vs,sizeof vs,0,0x42,0)==J19_DP2_UNSUPPORTED && offset==8);
+    vs[12]=0; vs[4]=0;
+    CHECK(!batch(vs,sizeof vs,0,0x42,0) && !ctx.stream_stride);
+    CHECK(batch(um,sizeof um,48,0x42,1)==J19_DP2_STREAM);
+    vs[4]=0x44;
+    CHECK(batch(vs,sizeof vs,0,0x42,0)==J19_DP2_STREAM);
+    vs[4]=0x43;
+    CHECK(batch(vs,sizeof vs,0,0x42,0)==J19_DP2_UNSUPPORTED);
+    vs[4]=0x42;
+    CHECK(batch(vs,7,0,0x42,0)==J19_DP2_TRUNCATED);
+    CHECK(!batch(vs,sizeof vs,0,0x42,0));
+    CHECK(!batch(um,sizeof um,48,0x42,1));
+    CHECK(!j19_dp2_init(&ctx,64,64));
+}
+
 static void test_indexed(void)
 {
     /* The two examples in Microsoft's D3DHAL_DP2INDEXEDTRIANGLELIST docs. */
@@ -295,6 +347,73 @@ static void test_clear(void)
     CHECK(batch(b,sizeof vp,0,0x42,0)==J19_DP2_BAD_COUNT);
 }
 
+
+static void test_topology(void)
+{
+    B strip[]={19,0,3,0, 1,0};
+    B fan[]={21,0,3,0, 1,0};
+    B modern[]={50,0,1,0,D(0),D(16),
+                52,0,2,0,D(5),D(1),D(2), D(6),D(2),D(2)};
+    B at_byte[]={50,0,1,0,D(0),D(20),59,0,1,0,D(6),D(4),D(3)};
+    U expected_strip[][3]={{16,32,48},{32,64,48},{48,64,80}};
+    U expected_fan[][3]={{32,48,16},{48,64,16},{64,80,16}};
+    CHECK(!j19_dp2_init(&ctx,64,64));
+    CHECK(!batch(strip,sizeof strip,96,0x42,3) && count==3);
+    for (U i=0;i<3;i++)
+        CHECK(!memcmp(events[i].data.draw.vertex_offsets,expected_strip[i],12));
+    CHECK(!batch(fan,sizeof fan,96,0x42,3) && count==3);
+    for (U i=0;i<3;i++)
+        CHECK(!memcmp(events[i].data.draw.vertex_offsets,expected_fan[i],12));
+    CHECK(batch(fan,sizeof fan,95,0x42,3)==J19_DP2_VERTEX_RANGE);
+    CHECK(batch(strip,sizeof strip,96,0x42,2)==J19_DP2_CAPACITY);
+    CHECK(batch(strip,sizeof strip-1,96,0x42,3)==J19_DP2_TRUNCATED);
+    CHECK(!batch(modern,sizeof modern,96,0x42,4) && count==4);
+    CHECK(!memcmp(events[1].data.draw.vertex_offsets,expected_strip[1],12));
+    CHECK(events[3].data.draw.vertex_offsets[2]==32);
+    memset(modern+36,0xff,4);
+    CHECK(batch(modern,sizeof modern,96,0x42,4)==J19_DP2_VERTEX_RANGE && offset==12);
+    CHECK(!batch(at_byte,sizeof at_byte,104,0x44,3) && count==3);
+    CHECK(events[2].data.draw.vertex_offsets[0]==64 && events[2].data.draw.vertex_offsets[2]==4);
+    CHECK(batch(at_byte,sizeof at_byte,103,0x44,3)==J19_DP2_VERTEX_RANGE);
+    CHECK(!decode(fan,sizeof fan,96,0x42,3) && out[0].vertex_offset==32);
+}
+
+static void test_transform(void)
+{
+    B matrix[72]={36,0,1,0,D(256)};
+    B tri[]={18,0,1,0,0,0};
+    B stream[84];
+    CHECK(!j19_dp2_init(&ctx,64,64) && !ctx.transforms.known);
+    for (U i=0; i<16; ++i) {
+        U bits=i%5==0 ? 0x3f800000u : 0;
+        CHECK(ctx.transforms.view[i]==bits && ctx.transforms.projection[i]==bits &&
+              ctx.transforms.world[i]==bits);
+        matrix[8+i*4+2]=(B)(bits>>16); matrix[8+i*4+3]=(B)(bits>>24);
+    }
+    matrix[58]=0x80; matrix[59]=0xbf; /* m41 = -1 */
+    memcpy(stream,tri,6); memcpy(stream+6,matrix,72); memcpy(stream+78,tri,6);
+    CHECK(!batch(stream,sizeof stream,48,0x42,2) && count==2);
+    CHECK(!events[0].data.draw.transforms.known && !events[0].data.draw.transforms.world[12]);
+    CHECK(events[1].data.draw.transforms.known==J19_HAS_WORLD &&
+          events[1].data.draw.transforms.world[12]==0xbf800000u);
+    CHECK(ctx.transforms.world[12]==0xbf800000u);
+    CHECK(decode(matrix,sizeof matrix,48,0x42,1)==J19_DP2_UNSUPPORTED);
+    for (U n=1;n<sizeof matrix;n++) CHECK(batch(matrix,n,0,0x42,0)==J19_DP2_TRUNCATED);
+    matrix[5]=0; matrix[4]=1;
+    CHECK(!batch(matrix,sizeof matrix,0,0x42,0));
+    matrix[4]=2;
+    CHECK(!batch(matrix,sizeof matrix,0,0x42,0));
+    matrix[4]=3;
+    CHECK(!batch(matrix,sizeof matrix,0,0x42,0));
+    CHECK(ctx.transforms.known==7 && ctx.transforms.projection[12]==ctx.transforms.view[12]);
+    matrix[4]=4;
+    CHECK(batch(matrix,sizeof matrix,0,0x42,0)==J19_DP2_UNSUPPORTED);
+    matrix[4]=3; matrix[71]=0x7f;
+    CHECK(batch(matrix,sizeof matrix,0,0x42,0)==J19_DP2_BAD_STATE);
+    stream[77]=0xff; stream[76]=0xc0;
+    CHECK(batch(stream,sizeof stream,48,0x42,2)==J19_DP2_BAD_STATE && offset==6);
+}
+
 int main(void)
 {
     static const B legacy[] = {
@@ -348,7 +467,7 @@ int main(void)
     CHECK(decode(b,40,144,0x42,3)==J19_DP2_BAD_COUNT);
     memset(b+20,255,4);
     CHECK(decode(b,40,144,0x42,3)==J19_DP2_VERTEX_RANGE);
-    b[16]=5;
+    b[16]=3;
     CHECK(decode(b,40,144,0x42,3)==J19_DP2_UNSUPPORTED);
     b[4]=1;
     CHECK(decode(b,40,144,0x42,3)==J19_DP2_STREAM);
@@ -363,9 +482,11 @@ int main(void)
     CHECK(!decode(NULL,0,0,0x42,0));
     CHECK(j19_dp2_decode(legacy,72,NULL,128,0x42,out,3,&count,&offset)==J19_DP2_ARGUMENT);
     CHECK(j19_dp2_decode(legacy,72,v,128,0x42,out,UINT_MAX,&count,&offset)==J19_DP2_ARGUMENT);
-    test_indexed();
+    test_indexed(); test_indexed_topology(); test_fixed_shader();
     test_context();
     test_clear();
+    test_topology();
+    test_transform();
     test_mutations();
     printf("DP2 events PASS (%u guarded decodes)\n", event_checks);
     printf("DP2 PASS (%u guarded decodes + argument checks)\n", checks);

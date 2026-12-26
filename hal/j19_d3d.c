@@ -1,0 +1,363 @@
+/* NT HAL subset, not a D3D9 capability claim. No entry point receives a raw
+ * context pointer. The singleton is only attached by a serialized backend. */
+#include "j19_d3d.h"
+
+#define DXRET(p,hr) ((p)->ddrval=(hr),1u)
+#define BAD_CONTEXT 0x200u
+#define NO_CONTEXT 0x201u
+#define UNPARSED MAKE_DDHRESULT(3000)
+#define MAX_CAPTURE 65536u
+static j19_device *adapter;
+static unsigned sequence;
+
+BOOL j19_d3d_available(j19_device *d)
+{
+    j19_render *r=d->render;
+    return d->bpp==4 && r && r->urb_kb>=16 && r->acquire && r->release && r->capture && r->prepare &&
+        (r->mode==J19_CONSTANT_ABSOLUTE || r->mode==J19_CONSTANT_RELATIVE);
+}
+BOOL j19_d3d_attach(j19_device *d)
+{
+    if (adapter || !j19_d3d_available(d) || d->render->count || d->render->pages) return FALSE;
+    adapter=d;
+    return TRUE;
+}
+static void discard(j19_context *c)
+{
+    if (c->target) --c->target->refs;
+    j19_zero(c,sizeof *c);
+}
+void j19_d3d_detach(j19_device *d)
+{
+    if (adapter!=d) return;
+    adapter=NULL;
+    for (unsigned i=0;i<J19_CONTEXTS;i++) discard(&d->render->contexts[i]);
+}
+void j19_d3d_retire(j19_device *d)
+{
+    j19_render *r=d->render;
+    if (!r) return;
+    while (r->pages) r->release(d,r->state[--r->pages]);
+    r->count=0;
+}
+
+static j19_context *context(unsigned id)
+{
+    j19_device *d=adapter;
+    if (!d || !d->enabled || !id) return NULL;
+    for (unsigned i=0;i<J19_CONTEXTS;i++) {
+        j19_context *c=d->render->contexts+i;
+        if (c->serial==id && c->owner==d->ops->process(d)) return c;
+    }
+    return NULL;
+}
+static HRESULT bind_target(j19_context *c,DD_SURFACE_LOCAL *target,DD_SURFACE_LOCAL *z)
+{
+    j19_surface *s;
+    if (z || !target) return DDERR_UNSUPPORTED;
+    s=j19_lookup(adapter,c->dd,target);
+    if (!s || adapter->lost) return DDERR_SURFACELOST;
+    if (!(s->caps&DDSCAPS_3DDEVICE)) return DDERR_INVALIDPARAMS;
+    if (s->locked) return DDERR_SURFACEBUSY;
+    if (!c->target) {
+        if (j19_dp2_init(&c->dp2,s->image.width,s->image.height)) return DDERR_INVALIDPARAMS;
+    } else {
+        --c->target->refs;
+        c->dp2.width=c->dp2.viewport.right=s->image.width;
+        c->dp2.height=c->dp2.viewport.bottom=s->image.height;
+        c->dp2.viewport.left=c->dp2.viewport.top=0;
+    }
+    c->target=s;
+    ++s->refs;
+    return DD_OK;
+}
+static DWORD APIENTRY context_create(D3DNTHAL_CONTEXTCREATEDATA *p)
+{
+    j19_device *d=adapter;
+    j19_context *c=NULL;
+    HRESULT hr;
+    if (!p) return 0;
+    p->dwhContext=0;
+    if (!d || !d->enabled || d->lost || !p->lpDDLcl || !p->lpDDLcl->lpGbl ||
+        j19_from_pdev(p->lpDDLcl->lpGbl->dhpdev)!=d || !p->dwPID ||
+        p->dwPID!=d->ops->process(d)) return DXRET(p,DDERR_INVALIDOBJECT);
+    for (unsigned i=0;i<J19_CONTEXTS;i++)
+        if (!d->render->contexts[i].serial) { c=d->render->contexts+i; break; }
+    if (!c || sequence==UINT_MAX) {
+        p->ddrval=DDERR_OUTOFMEMORY;
+        return NO_CONTEXT;
+    }
+    c->owner=p->dwPID; c->dd=p->lpDDLcl->lpGbl;
+    hr=bind_target(c,p->lpDDSLcl,p->lpDDSZLcl);
+    if (hr!=DD_OK) { discard(c); return DXRET(p,hr); }
+    p->dwhContext=c->serial=++sequence;
+    return DXRET(p,DD_OK);
+}
+static DWORD APIENTRY context_destroy(D3DNTHAL_CONTEXTDESTROYDATA *p)
+{
+    j19_context *c;
+    if (!p) return 0;
+    c=context(p->dwhContext);
+    if (!c) { p->ddrval=DDERR_INVALIDOBJECT; return BAD_CONTEXT; }
+    discard(c);
+    return DXRET(p,DD_OK);
+}
+static DWORD APIENTRY destroy_all(D3DNTHAL_CONTEXTDESTROYALLDATA *p)
+{
+    j19_device *d=adapter;
+    if (!p) return 0;
+    if (!d || !p->dwPID || p->dwPID!=d->ops->process(d)) return DXRET(p,DDERR_INVALIDOBJECT);
+    for (unsigned i=0;i<J19_CONTEXTS;i++) {
+        j19_context *c=d->render->contexts+i;
+        if (c->serial && c->owner==p->dwPID) discard(c);
+    }
+    return DXRET(p,DD_OK);
+}
+static DWORD APIENTRY set_target(D3DNTHAL_SETRENDERTARGETDATA *p)
+{
+    j19_context *c;
+    if (!p) return 0;
+    c=context(p->dwhContext);
+    if (!c) { p->ddrval=DDERR_INVALIDOBJECT; return BAD_CONTEXT; }
+    return DXRET(p,bind_target(c,p->lpDDS,p->lpDDSZ));
+}
+
+static HRESULT render_ready(j19_context *c)
+{
+    j19_surface *s=c->target;
+    if (!s || j19_lookup(adapter,c->dd,s->local)!=s) return DDERR_SURFACELOST;
+    if (s->locked) return DDERR_SURFACEBUSY;
+    return j19_ready(adapter,NULL,FALSE);
+}
+
+static HRESULT stage(j19_context *c,unsigned n,unsigned *error)
+{
+    j19_device *d=adapter;
+    j19_render *r=d->render;
+    const j19_dd_surface *t=&c->target->image;
+    const j19_job *jobs[J19_EVENTS];
+    HRESULT hr=DDERR_INVALIDPARAMS;
+    if (!n) return DD_OK;
+    if (n>UINT_MAX-d->submitted) return DDERR_OUTOFMEMORY;
+    if (n>J19_EVENTS || r->pages || r->count) return DDERR_WASSTILLDRAWING;
+    for (unsigned i=0;i<n;i++) {
+        const j19_dp2_event *e=r->events+i;
+        j19_plan *plan=r->plan+i;
+        *error=e->command_offset;
+        plan->kind=e->kind;
+        jobs[i]=&plan->job;
+        if (e->kind==J19_DP2_DRAW) {
+            j19_gtt_handle *h=r->state+r->pages;
+            if (!r->acquire(d,h)) { hr=DDERR_OUTOFVIDEOMEMORY; goto rollback; }
+            ++r->pages;
+            if (!j19_engine_render(d->arena,t,*h,d->status,r->mode,r->urb_kb,
+                                   d->submitted+i+1,&e->data.draw,&plan->batch,&plan->job)) {
+                hr=DDERR_UNSUPPORTED;
+                goto rollback;
+            }
+        } else if (e->kind==J19_DP2_CLEAR) {
+            const j19_dp2_clear *v=&e->data.clear;
+            j19_dd_rect a={v->rect.left,v->rect.top,v->rect.right,v->rect.bottom};
+            if (!j19_engine_blt(d->arena,t,&a,NULL,NULL,v->argb,d->status,
+                                d->submitted+i+1,&plan->job)) goto rollback;
+        } else goto rollback;
+    }
+    *error=0;
+    hr=r->prepare(d,c->target,r->plan,n);
+    if (hr!=DD_OK) {
+        if (hr==DDERR_SURFACELOST) d->lost=TRUE;
+        goto rollback;
+    }
+    r->count=n;
+    hr=j19_dispatch(d,c->target,NULL,jobs,n);
+    if (hr!=DD_OK && !d->writing) goto rollback;
+    return hr;
+rollback:
+    j19_d3d_retire(d);
+    return hr;
+}
+
+/* Decode twice over immutable snapshots, then stage a whole submission.
+ * Keep contexts unchanged even if the last page, state or submit fails. */
+static HRESULT decode(j19_context *c,const unsigned char *cmd,unsigned len,
+                      const unsigned char *vb,unsigned bytes,unsigned fvf,unsigned *error)
+{
+    j19_dp2_context next;
+    HRESULT hr;
+    unsigned n;
+    int rc;
+    j19_copy(&next,&c->dp2,sizeof next);
+    rc=j19_dp2_decode_events(&next,cmd,len,vb,bytes,fvf,adapter->render->events,J19_EVENTS,&n,error);
+    if (rc==J19_DP2_UNSUPPORTED) return UNPARSED;
+    if (rc==J19_DP2_CAPACITY) return DDERR_OUTOFMEMORY;
+    if (rc!=J19_DP2_OK) return DDERR_INVALIDPARAMS;
+    hr=stage(c,n,error);
+    if (hr==DD_OK) j19_copy(&c->dp2,&next,sizeof next);
+    return hr;
+}
+static DWORD APIENTRY draw2(D3DNTHAL_DRAWPRIMITIVES2DATA *p)
+{
+    const unsigned char *cmd,*vb=NULL;
+    unsigned bytes,offset=0,stride;
+    j19_context *c;
+    j19_render *r;
+    HRESULT hr;
+    if (!p) return 0;
+    p->dwErrorOffset=p->dwCommandOffset;
+    c=context(p->dwhContext);
+    if (!c) { p->ddrval=DDERR_INVALIDOBJECT; return BAD_CONTEXT; }
+    hr=render_ready(c);
+    if (hr!=DD_OK) return DXRET(p,hr);
+    /* Single buffering. SWAP and REQ* are hints, never exchange buffers.
+     * EXECUTEBUFFER would also require updating the runtime's state array. */
+    if ((p->dwFlags&~0x3du) || p->dwVertexType!=J19_XYZ_DIFFUSE)
+        return DXRET(p,DDERR_UNSUPPORTED);
+    stride=p->dwVertexSize; /* aliases ddrval */
+    if (!p->dwCommandLength || !p->lpDDCommands || p->dwCommandLength>MAX_CAPTURE ||
+        p->dwCommandOffset>UINT_MAX-p->dwCommandLength || stride!=16 ||
+        p->dwVertexLength>MAX_CAPTURE/stride) return DXRET(p,DDERR_INVALIDPARAMS);
+    bytes=stride*p->dwVertexLength;
+    if (p->dwVertexOffset>UINT_MAX-bytes) return DXRET(p,DDERR_INVALIDPARAMS);
+    r=adapter->render;
+    cmd=r->capture(adapter,J19_COMMANDS,p->lpDDCommands,p->dwCommandOffset,p->dwCommandLength);
+    if (!cmd) return DXRET(p,DDERR_INVALIDPARAMS);
+    if (bytes) {
+        if (!p->lpDDVertex) return DXRET(p,DDERR_INVALIDPARAMS);
+        vb=r->capture(adapter,(p->dwFlags&1)?J19_UM_VERTICES:J19_VERTICES,
+                      p->lpDDVertex,p->dwVertexOffset,bytes);
+        if (!vb) return DXRET(p,DDERR_INVALIDPARAMS);
+    }
+    hr=decode(c,cmd,p->dwCommandLength,vb,bytes,p->dwVertexType,&offset);
+    p->dwErrorOffset=hr==DD_OK ? 0:p->dwCommandOffset+offset;
+    return DXRET(p,hr);
+}
+
+static DWORD APIENTRY clear2(D3DNTHAL_CLEAR2DATA *p)
+{
+    j19_context *c;
+    HRESULT hr;
+    unsigned data[5+J19_EVENTS*4],offset=0,bytes;
+    const unsigned char *rects;
+    if (!p) return 0;
+    c=context(p->dwhContext);
+    if (!c) { p->ddrval=DDERR_INVALIDOBJECT; return BAD_CONTEXT; }
+    hr=render_ready(c);
+    if (hr!=DD_OK) return DXRET(p,hr);
+    if (p->dwFlags!=1 || p->dwNumRects>J19_EVENTS) return DXRET(p,DDERR_UNSUPPORTED);
+    bytes=p->dwNumRects*16;
+    if (bytes) {
+        if (!p->lpRects) return DXRET(p,DDERR_INVALIDPARAMS);
+        rects=adapter->render->capture(adapter,J19_CLEAR_RECTS,p->lpRects,0,bytes);
+        if (!rects) return DXRET(p,DDERR_INVALIDPARAMS);
+        j19_copy(data+5,rects,bytes);
+    }
+    data[0]=42|(p->dwNumRects<<16);
+    data[1]=bytes?1:9; data[2]=p->dwFillColor; data[3]=data[4]=0;
+    return DXRET(p,decode(c,(const unsigned char *)data,20+bytes,NULL,0,J19_XYZ_DIFFUSE,&offset));
+}
+
+static DWORD APIENTRY validate(D3DNTHAL_VALIDATETEXTURESTAGESTATEDATA *p)
+{
+    j19_context *c;
+    if (!p) return 0;
+    p->dwNumPasses=0;
+    c=context(p->dwhContext);
+    if (!c) { p->ddrval=DDERR_INVALIDOBJECT; return BAD_CONTEXT; }
+    if (adapter->lost) return DXRET(p,DDERR_SURFACELOST);
+    if (p->dwFlags || (c->dp2.state.known&(J19_HAS_SELECTARG1|J19_HAS_DIFFUSE))!=
+                       (J19_HAS_SELECTARG1|J19_HAS_DIFFUSE)) return DXRET(p,DDERR_UNSUPPORTED);
+    p->dwNumPasses=1;
+    return DXRET(p,DD_OK);
+}
+
+static D3DNTHAL_CALLBACKS primary={sizeof primary,context_create,context_destroy,destroy_all,{0}};
+static const D3DNTHAL_CALLBACKS2 secondary={sizeof secondary,1,set_target,{0}};
+static const D3DNTHAL_CALLBACKS3 tertiary={sizeof tertiary,0xd,clear2,NULL,validate,draw2};
+static const GUID ids[]={
+    {0x7bf06990,0x8794,0x11d0,{0x91,0x39,0x08,0,0x36,0xd2,0xef,2}},
+    {0x0ba584e1,0x70b6,0x11d0,{0x88,0x9d,0,0xaa,0,0xbb,0xb7,0x6a}},
+    {0xddf41230,0xec0a,0x11d0,{0xa9,0xb6,0,0xaa,0,0xc0,0x99,0x3e}}
+};
+enum { QUERY_CAPS8=1, FORMAT_COUNT=2, FORMAT=3, DX_VERSION=4, QUERY_CAPS9=16,
+       QUERY_DDI_VERSION=35 };
+static const GUID info2_id={0xf828169c,0xa8e8,0x11d2,{0xa1,0xf2,0,0xa0,0xc9,0x83,0xea,0xf6}};
+static BOOL guid_is(const GUID *a,const GUID *b)
+{
+    for (unsigned i=0;i<sizeof(GUID);i++)
+        if (((const unsigned char *)a)[i]!=((const unsigned char *)b)[i]) return FALSE;
+    return TRUE;
+}
+
+/* NT runtime-owned in/out buffer. GUID_DDStereoMode shares this GUID.
+ * Per DDI, the outer dwExpectedSize is undefined for GetDriverInfo2. Read
+ * dwMagic before accessing the rest. Never use reserved fields as input. */
+static DWORD info2(DD_GETDRIVERINFODATA *p)
+{
+    DDNT_GETDRIVERINFO2DATA *q=p->lpvData;
+    unsigned bytes;
+    if (!q) return HANDLED(p,DDERR_INVALIDPARAMS);
+    if (q->dwMagic!=0xffffffffu) return HANDLED(p,DDERR_CURRENTLYNOTAVAIL);
+    switch (q->dwType) {
+    case DX_VERSION: bytes=sizeof(DDNT_DXVERSION); break;
+    case FORMAT_COUNT: bytes=sizeof(DDNT_GETFORMATCOUNTDATA); break;
+    case FORMAT: bytes=sizeof(DDNT_GETFORMATDATA); break;
+    case QUERY_CAPS8:
+    case QUERY_CAPS9:
+    case QUERY_DDI_VERSION:
+    default:
+        /* Do not advertise D3D8/9 before the runtime can create a device. */
+        return HANDLED(p,DDERR_CURRENTLYNOTAVAIL);
+    }
+    if (q->dwExpectedSize<bytes) return HANDLED(p,DDERR_MOREDATA);
+    if (q->dwType==DX_VERSION) {
+        DWORD v=((DDNT_DXVERSION *)q)->dwDXVersion;
+        /* Notification only. No mutable adapter-global runtime version. */
+        if (v!=0x700 && v!=0x800 && v!=0x900) return HANDLED(p,DDERR_UNSUPPORTED);
+    } else if (q->dwType==FORMAT_COUNT) {
+        ((DDNT_GETFORMATCOUNTDATA *)q)->dwFormatCount=2;
+    } else {
+        DDNT_GETFORMATDATA *f=(DDNT_GETFORMATDATA *)q;
+        DDPIXELFORMAT *pf=&f->format;
+        if (f->dwFormatIndex>=2) return HANDLED(p,DDERR_INVALIDPARAMS);
+        /* Only private offscreen X8R8G8B8/A8R8G8B8 targets. A8 needs
+         * DDSCAPS_3DDEVICE. No primary, scanout or 3DACCELERATION bit. */
+        j19_zero(pf,sizeof *pf);
+        pf->dwSize=sizeof *pf;
+        pf->dwFlags=0x00200000u; /* DDPF_D3DFORMAT */
+        pf->dwFourCC=f->dwFormatIndex?21:22;
+        pf->dwOperations=8u|(f->dwFormatIndex?0:0x4000u);
+    }
+    p->dwActualSize=bytes;
+    return HANDLED(p,DD_OK);
+}
+
+static DWORD APIENTRY driver_info(DD_GETDRIVERINFODATA *p)
+{
+    static const void *const tables[]={&primary,&secondary,&tertiary};
+    static const unsigned sizes[]={sizeof primary,sizeof secondary,sizeof tertiary};
+    j19_device *d;
+    if (!p || p->dwSize!=sizeof *p) return 0;
+    p->dwActualSize=0;
+    d=j19_from_pdev(p->dhpdev);
+    if (!d || d->lost || !j19_d3d_available(d)) return HANDLED(p,DDERR_CURRENTLYNOTAVAIL);
+    if (guid_is(&info2_id,&p->guidInfo)) return info2(p);
+    if (p->dwExpectedSize && !p->lpvData)
+        return HANDLED(p,DDERR_INVALIDPARAMS);
+    for (unsigned i=0;i<3;i++) {
+        if (!guid_is(&ids[i],&p->guidInfo)) continue;
+        p->dwActualSize=sizes[i];
+        if (p->dwExpectedSize<sizes[i]) return HANDLED(p,DDERR_MOREDATA);
+        j19_copy(p->lpvData,tables[i],sizes[i]);
+        return HANDLED(p,DD_OK);
+    }
+    return HANDLED(p,DDERR_CURRENTLYNOTAVAIL);
+}
+
+void j19_d3d_info(DD_HALINFO *h)
+{
+    /* Isolated backend exposes tables for testing, no DDCAPS_3D, DX9 caps
+     * or DDI version until resource types and the runtime are supported. */
+    h->GetDriverInfo=driver_info;
+    h->dwFlags=4|8; /* GETDRIVERINFO and GETDRIVERINFO2 */
+    h->lpD3DHALCallbacks=&primary;
+}

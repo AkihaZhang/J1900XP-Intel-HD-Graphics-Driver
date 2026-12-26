@@ -1,0 +1,136 @@
+#include "j19_engine.h"
+typedef unsigned U;
+enum {
+    PC=0x7a000003, CS_STALL=1u<<20, SCOREBOARD=1u<<1,
+    Z_STALL=1u<<13, Z_FLUSH=1u, WRITE_QW=1u<<14, GLOBAL=1u<<24,
+    FLUSH=(1u<<12)|(1u<<7)|(1u<<5)|Z_FLUSH,
+    INVALIDATE=(1u<<11)|(1u<<10)|(1u<<4)|(1u<<3)|(1u<<2)
+};
+static void zero(U *p,U n) { for (U i=0;i<n;i++) p[i]=0; }
+static void copy(U *p,const U *v,U n) { for (U i=0;i<n;i++) p[i]=v[i]; }
+static U *packet(U *p,U header,U value)
+{
+    U n=(header&255)+2;
+    p[0]=header;
+    p[1]=value;
+    return p+n;
+}
+static int grants(const j19_gtt_arena *a,const j19_dd_surface *rt,
+                  j19_gtt_handle status,j19_gtt_region *g)
+{
+    if (!a || !rt || status.slot==rt->handle.slot ||
+        j19_gtt_describe(a,status,g) || !g->writable ||
+        g->requested_bytes<4096 || !g->gpu_base) return 0;
+    return 1;
+}
+
+int j19_engine_blt(const j19_gtt_arena *a,const j19_dd_surface *dst,const j19_dd_rect *to,
+                   const j19_dd_surface *src,const j19_dd_rect *from,U color,
+                   j19_gtt_handle status,U seq,j19_job *job)
+{
+    j19_gtt_region g;
+    U cmd[J19_BLT_COPY_DWORDS],n;
+    if (!seq || !job || !grants(a,dst,status,&g) || (src && src->handle.slot==status.slot))
+        return 0;
+    n=j19_dd_encode(a,src?J19_DD_COPY:J19_DD_FILL,dst,to,src,from,color,cmd,J19_BLT_COPY_DWORDS);
+    if (!n) return 0;
+    job->engine=J19_BCS; job->address=g.gpu_base+64;
+    job->serial=seq; job->epoch=a->epoch; job->length=n+4;
+    copy(job->ring,cmd,n);
+    /* Dedicated cache line. MI_FLUSH_DW QWord store, GGTT, address bit 5 clear. */
+    job->ring[n]=0x13004002; job->ring[n+1]=job->address|4;
+    job->ring[n+2]=seq; job->ring[n+3]=a->epoch;
+    zero(job->ring+n+4,J19_INLINE-n-4);
+    return 1;
+}
+
+/* Only compile-time, known command lengths enter packet(). Leave margin for
+ * the final flush and MI_BATCH_BUFFER_END. No client-supplied DWORD stream. */
+enum { PREFIX=10+1+10+5+6+10+8+28+18+27+15+16,
+       BODY=J19_PIPE_WORDS-6, SUFFIX=5+1 };
+_Static_assert(PREFIX+BODY+SUFFIX<=J19_BATCH_WORDS,"batch capacity");
+static void compose(j19_batch *b,const j19_job *job)
+{
+    U *p=b->dw,base=b->pipe.base,limit=base+4096;
+    const U *v=b->pipe.dw;
+    zero(p,J19_BATCH_WORDS);
+    /* Write flush must complete BEFORE read invalidation, which happens
+     * at parse time. The stall also precedes state-cache invalidation. */
+    p=packet(p,PC,CS_STALL|FLUSH);
+    p=packet(p,PC,CS_STALL|SCOREBOARD|INVALIDATE);
+    *p++=0x69040000; /* PIPELINE_SELECT 3D */
+    p[0]=0x61010008; /* STATE_BASE_ADDRESS */
+    /* MOCS=1 on VLV: L3 allocation, CPU snooping follows the GTT.
+     * Program even the unused bases so no previous workload leaks state. */
+    p[1]=base|0x111; /* general plus stateless data port policy */
+    p[2]=p[3]=p[4]=p[5]=base|0x101;
+    p[6]=p[7]=p[8]=p[9]=limit|1; /* exclusive bounds */
+    p+=10;
+    p=packet(p,PC,CS_STALL|Z_FLUSH);
+    copy(p,v,6); p+=6; /* DX9 pixel origin, one sample */
+    /* First 8 KiB reserved for push constants, only VS uses them.
+     * 64 entries of 128 B from 8..16 KiB, no tessellation or GS. */
+    for (U i=0;i<5;i++) p=packet(p,0x79120000+(i<<16),i?0:8);
+    p=packet(p,0x78300000,0x02010040);
+    for (U i=1;i<4;i++) p=packet(p,0x78300000+(i<<16),2u<<25);
+    /* Reissue constant state for disabled stages and PS. */
+    p[3]=1; p=packet(p,0x78190005,0);
+    p[3]=1; p=packet(p,0x781a0005,0);
+    p[3]=1; p=packet(p,0x78160005,0);
+    p[3]=1; p=packet(p,0x78170005,0);
+    /* Binding tables and samplers after a base change. PS BT in v[6]. */
+    for (U i=0;i<4;i++) p=packet(p,0x78260000+(i<<16),0);
+    for (U i=0;i<5;i++) p=packet(p,0x782b0000+(i<<16),0);
+    p=packet(p,0x781b0005,0); /* HS */
+    p=packet(p,0x781c0002,0); /* TE */
+    p=packet(p,0x781d0004,0); /* DS */
+    p=packet(p,0x78110005,0); /* GS */
+    p=packet(p,0x781e0001,0); /* STREAMOUT */
+    /* Separate stalls around depth flush, never combine these two bits. */
+    p=packet(p,PC,CS_STALL|Z_STALL);
+    p=packet(p,PC,CS_STALL|Z_FLUSH);
+    p=packet(p,PC,CS_STALL|Z_STALL);
+    p[4]=1; p=packet(p,0x78050005,0xe0040000); /* NULL D32 */
+    p=packet(p,0x78060001,1u<<25);
+    p=packet(p,0x78070001,1u<<25);
+    p=packet(p,0x78040001,0);
+    copy(p,v+6,BODY); p+=BODY;
+    p[2]=job->address; p[3]=job->serial; p[4]=job->epoch;
+    p=packet(p,PC,CS_STALL|GLOBAL|FLUSH|WRITE_QW);
+    *p++=0x05000000;
+    b->count=(U)(p-b->dw);
+}
+int j19_engine_render(const j19_gtt_arena *a,const j19_dd_surface *rt,
+                      j19_gtt_handle storage,j19_gtt_handle status,U mode,U urb_kb,U seq,
+                      const j19_dp2_draw *draw,j19_batch *b,j19_job *job)
+{
+    j19_gtt_region g,s;
+    if (!seq || !b || !job || urb_kb<16 || storage.slot==status.slot ||
+        !grants(a,rt,status,&g) || j19_gtt_describe(a,storage,&s) ||
+        s.requested_bytes<J19_DRAW_STORAGE || s.writable ||
+        !j19_pipe_encode(a,rt,storage,mode,draw,&b->pipe,sizeof b->pipe)) return 0;
+    job->engine=J19_RCS; job->address=g.gpu_base;
+    job->serial=seq; job->epoch=a->epoch; job->length=2;
+    job->ring[0]=0x18800000; /* MI_BATCH_BUFFER_START, GGTT */
+    job->ring[1]=s.gpu_base+4096;
+    zero(job->ring+2,J19_INLINE-2);
+    compose(b,job);
+    return 1;
+}
+int j19_engine_image(const j19_gtt_arena *a,j19_gtt_handle storage,const j19_batch *b,
+                     const j19_job *job,U *out,U bytes)
+{
+    j19_gtt_region s;
+    if (!a || !out || !b || !job || bytes<J19_DRAW_STORAGE ||
+        j19_gtt_describe(a,storage,&s) || s.requested_bytes<J19_DRAW_STORAGE ||
+        s.writable || b->pipe.base!=s.gpu_base || job->engine!=J19_RCS ||
+        job->epoch!=a->epoch || !job->serial || job->length!=2 ||
+        job->ring[0]!=0x18800000 || job->ring[1]!=s.gpu_base+4096 ||
+        b->count!=PREFIX+BODY+SUFFIX || b->dw[b->count-1]!=0x05000000 ||
+        b->dw[b->count-2]!=job->epoch || b->dw[b->count-3]!=job->serial ||
+        b->dw[b->count-4]!=job->address) return 0;
+    copy(out,b->pipe.page,1024);
+    copy(out+1024,b->dw,b->count);
+    zero(out+1024+b->count,2048-b->count);
+    return 1;
+}

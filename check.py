@@ -17,14 +17,21 @@ for test, sources in {
     'target': ['gtt/j19_gtt.c','gen7draw/j19_target.c','gen7draw/test_target.c'],
     'submit': ['gen7/j19_blt.c','submit/j19_submit.c','submit/test_submit.c'],
     'blt': ['gen7/j19_blt.c','gen7/test_blt.c'],
+    'engine':['engine/j19_engine.c','engine/j19_flow.c','engine/test_engine.c',
+              'ddraw/j19_dd.c','gtt/j19_gtt.c','gen7/j19_blt.c','gen7draw/j19_draw.c',
+              'gen7draw/j19_target.c','gen7pipe/j19_pipe.c'],
+    'pipe': ['gtt/j19_gtt.c','dp2/j19_dp2.c','gen7draw/j19_target.c','gen7draw/j19_draw.c',
+             'gen7pipe/j19_pipe.c','gen7pipe/test_pipe.c'],
     'dp2': ['dp2/j19_dp2.c','dp2/test_dp2.c'],
     'draw': ['dp2/j19_dp2.c','gen7draw/j19_draw.c','gen7draw/test_draw.c']
 }.items():
     target=Path('build')/('test_'+test)
     run(*compiler,'-std=c11','-O2','-Wall','-Wextra','-Werror',*extra,*sources,'-o',target)
-    run(target)
+    run(target, *([f'build/{test}.fixture'] if test in ('pipe','engine') else []))
+if os.environ.get("J19_GENXML"):
+    run(sys.executable,"tests/check_genxml.py",os.environ["J19_GENXML"],"build/engine.fixture")
 for script in ['compat/check_xp.py','compat/test_chain.py','preflight/test_preflight.py',
-               'tests/test_driver.py','tests/test_blit.py','tests/test_tools.py','tests/test_ddraw.py','tests/test_trace.py','vbecheck/test_vbe.py']:
+               'tests/test_driver.py','tests/test_blit.py','tests/test_tools.py','tests/test_hal.py','tests/test_ddraw.py','tests/test_d3dhal.py','tests/test_eu.py','tests/test_trace.py','vbecheck/test_vbe.py']:
     run(sys.executable,script)
 inf=Path('build/j19.inf').read_text('ascii')
 assert 'Models,NTx86.5.1,NTx86.5.2' in inf

@@ -196,6 +196,70 @@ static void stress(void)
     printf("PASS: Gen7 CPU ring, bounds, watchdog, recovery, 20000 draws, %u wraps\n", wraps);
 }
 
+
+static void transfer(void)
+{
+    j19_word src[32*H], saved[32*H], expected[STRIDE*H];
+    j19_fence f={0,0};
+    j19_blt_rect rect={3,2,7,4};
+    for (unsigned bpp=2;bpp<=4;bpp+=2) {
+        j19_blt_surface dst=fb, from, bad;
+        unsigned char *to=(unsigned char *)expected, *data=(unsigned char *)src;
+        if (bpp==2) dst.format=J19_BLT_LINEAR_RGB565;
+        from=dst; from.gpu_base=0x220000; from.pitch_bytes=128;
+        OK(j19_submit_init(&q,&dst,RING,STATUS,50));
+        CHECK(j19_submit_transfer(&q,rect,1,0,1,&f)==J19_Q_BAD);
+        CHECK(j19_submit_set_source(&q,&dst)==J19_Q_BAD);
+        bad=from; bad.format^=3;
+        CHECK(j19_submit_set_source(&q,&bad)==J19_Q_BAD);
+        bad=from; bad.gpu_base=STATUS;
+        CHECK(j19_submit_set_source(&q,&bad)==J19_Q_BAD);
+        bad.gpu_base=RING;
+        CHECK(j19_submit_set_source(&q,&bad)==J19_Q_BAD);
+        OK(j19_submit_set_source(&q,&from));
+        memset(pix,0xa7,sizeof pix);
+        memcpy(expected,pix,sizeof pix);
+        for (unsigned i=0;i<sizeof src;++i) data[i]=(unsigned char)(i*23+i/128);
+        memcpy(saved,src,sizeof src);
+        CHECK(j19_submit_transfer(&q,rect,5,0,1,&f)==J19_Q_BAD);
+        OK(j19_submit_transfer(&q,rect,1,1,1,&f));
+        CHECK(q.ring[7]==from.gpu_base && q.ring[6]==128);
+        CHECK(j19_submit_set_source(&q,&from)==J19_Q_PENDING);
+        CHECK(j19_submit_step(&q,2,pix,sizeof pix)==J19_Q_BAD);
+        CHECK(j19_submit_step_pair(&q,2,pix,sizeof pix,src,sizeof src-1)==J19_Q_BAD);
+        CHECK(j19_submit_step_pair(&q,2,src+1,sizeof pix,src,sizeof src)==J19_Q_BAD);
+        CHECK(j19_submit_step_pair(&q,2,q.ring,sizeof pix,src,sizeof src)==J19_Q_BAD);
+        CHECK(!memcmp(pix,expected,sizeof pix) && !q.completed);
+        OK(j19_submit_step_pair(&q,2,pix,sizeof pix,src,sizeof src));
+        for (unsigned y=0;y<4;++y)
+            memcpy(to+(y+2)*64+3*bpp,data+(y+1)*128+bpp,7*bpp);
+        CHECK(!memcmp(pix,expected,sizeof pix) && !memcmp(src,saved,sizeof src));
+        OK(j19_submit_poll(&q,f,3));
+        OK(j19_submit_fill(&q,rect,0x1234,4,&f));
+        OK(j19_submit_step(&q,4,pix,sizeof pix));
+        for (unsigned y=2;y<6;++y)
+            for (unsigned x=3;x<10;++x)
+                for (unsigned k=0;k<bpp;++k)
+                    to[y*64+x*bpp+k]=(unsigned char)(0x1234u>>(8*k));
+        CHECK(!memcmp(pix,expected,sizeof pix));
+        OK(j19_submit_copy(&q,rect,2,1,5,&f));
+        OK(j19_submit_step(&q,6,pix,sizeof pix));
+        for (unsigned y=6;y-->2;) memmove(to+y*64+3*bpp,to+(y-1)*64+2*bpp,7*bpp);
+        CHECK(!memcmp(pix,expected,sizeof pix));
+        OK(j19_submit_transfer(&q,rect,1,1,7,&f));
+        q.ring[q.head+7]=dst.gpu_base;
+        q.ring[q.head+6]=dst.pitch_bytes;
+        CHECK(j19_submit_step_pair(&q,8,pix,sizeof pix,src,sizeof src)==J19_Q_CORRUPT);
+        OK(j19_submit_recover(&q));
+        CHECK(!q.source_bound && j19_submit_poll(&q,f,9)==J19_Q_STALE);
+        OK(j19_submit_set_source(&q,&from));
+        OK(j19_submit_transfer(&q,rect,1,1,10,&f));
+        CHECK(j19_submit_step_pair(&q,60,pix,sizeof pix,src,sizeof src)==J19_Q_TIMEOUT);
+        CHECK(!memcmp(pix,expected,sizeof pix));
+    }
+    puts("PASS: guarded cross-surface transfers, RGB565 / XRGB, fault and timeout");
+}
+
 int main(void)
 {
     validation();
@@ -203,6 +267,7 @@ int main(void)
     watchdog();
     corrupt();
     full_and_wrap();
+    transfer();
     stress();
     return 0;
 }

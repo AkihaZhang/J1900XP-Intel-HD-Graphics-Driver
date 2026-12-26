@@ -1,0 +1,400 @@
+/* NT5 x86 DirectDraw entry points. Single serialized adapter, one in-flight
+ * submission. No user-provided address or opcode is used for a GPU command. */
+#include "j19_d3d.h"
+
+j19_device *j19_from_pdev(DHPDEV p)
+{
+    j19_device *d = p ? ((j19_link *)p)->device : NULL;
+    const j19_backend *b = d ? d->ops : NULL;
+    j19_gtt_region status;
+    if (!b || !d->arena || !b->process || !b->allocate || !b->release ||
+        !b->map || !b->unmap || !b->blt || !b->milliseconds || !b->quiesce ||
+        !b->post || !b->sample || d->flow.epoch!=d->arena->epoch ||
+        j19_gtt_describe(d->arena,d->status,&status) || !status.writable ||
+        status.gpu_base!=d->flow.address || status.requested_bytes<4096 || (d->bpp!=2 && d->bpp!=4) || !d->budget || d->used>d->budget ||
+        !d->width || !d->height || d->pitch>32767 || (d->pitch&63) ||
+        d->width>d->pitch/d->bpp || d->height>32767) return NULL;
+    return d;
+}
+
+static j19_device *active(DD_DIRECTDRAW_GLOBAL *dd)
+{
+    j19_device *d = dd ? j19_from_pdev(dd->dhpdev) : NULL;
+    return d && d->enabled && !d->lost ? d : NULL;
+}
+
+static unsigned fmt(const j19_device *d)
+{
+    return d->bpp==2 ? J19_BLT_LINEAR_RGB565 : J19_BLT_LINEAR_XRGB8888;
+}
+static void format(const j19_device *d, DDPIXELFORMAT *f,unsigned alpha)
+{
+    j19_zero(f,sizeof *f);
+    f->dwSize=sizeof *f;
+    f->dwFlags=DDPF_RGB|(alpha?DDPF_ALPHAPIXELS:0);
+    f->dwRGBAlphaBitMask=alpha ? 0xff000000u:0;
+    f->dwRGBBitCount=8*d->bpp;
+    f->dwRBitMask=d->bpp==2 ? 0xf800 : 0xff0000;
+    f->dwGBitMask=d->bpp==2 ? 0x07e0 : 0x00ff00;
+    f->dwBBitMask=d->bpp==2 ? 0x001f : 0x0000ff;
+}
+static BOOL native_format(const j19_device *d, const DDPIXELFORMAT *f,unsigned alpha)
+{
+    DDPIXELFORMAT v;
+    format(d,&v,alpha);
+    return f->dwSize==sizeof v && f->dwFlags==v.dwFlags && !f->dwFourCC &&
+        f->dwRGBBitCount==v.dwRGBBitCount && f->dwRBitMask==v.dwRBitMask &&
+        f->dwGBitMask==v.dwGBitMask && f->dwBBitMask==v.dwBBitMask &&
+        f->dwRGBAlphaBitMask==v.dwRGBAlphaBitMask;
+}
+
+j19_surface *j19_lookup(j19_device *d, DD_DIRECTDRAW_GLOBAL *dd, DD_SURFACE_LOCAL *l)
+{
+    unsigned i;
+    if (!d || !l || !dd) return NULL;
+    for (i=0;i<J19_SURFACES;i++) {
+        j19_surface *s=d->surfaces+i;
+        DD_SURFACE_GLOBAL *g=s->global;
+        if (s->local!=l || s->dd!=dd || s->owner!=d->ops->process(d)) continue;
+        if (!s->serial || l->lpGbl!=g || s->serial!=l->dwReserved1 ||
+            s->serial!=g->dwReserved1 || s->offset!=g->fpVidMem ||
+            s->caps!=l->ddsCaps.dwCaps || s->image.width!=g->wWidth ||
+            s->image.height!=g->wHeight || g->lPitch!=(LONG)s->image.pitch ||
+            !native_format(d,&g->ddpfSurface,s->alpha)) return NULL;
+        return s;
+    }
+    return NULL;
+}
+
+/* The job list has been completely staged. Do not release a single grant
+ * after publication unless all engines have retired or quiesced. */
+HRESULT j19_dispatch(j19_device *d,j19_surface *dst,j19_surface *src,
+                     const j19_job *const *jobs,unsigned n)
+{
+    j19_post post;
+    int rc=j19_flow_start(&d->flow,jobs,n,d->ops->milliseconds(d),&post);
+    if (rc==J19_FLOW_WAIT) return DDERR_WASSTILLDRAWING;
+    if (rc!=J19_FLOW_OK) return DDERR_INVALIDPARAMS;
+    d->writing=dst; d->reading=src;
+    d->submitted+=n;
+    if (!d->ops->post(d,&post)) {
+        j19_flow_abort(&d->flow);
+        d->lost=TRUE;
+        return DDERR_SURFACELOST;
+    }
+    return DD_OK;
+}
+HRESULT j19_ready(j19_device *d, j19_surface *s, BOOL wait)
+{
+    if (!d || d->lost || !d->enabled) return DDERR_SURFACELOST;
+    if (!d->writing || (s && d->writing!=s && d->reading!=s)) return DD_OK;
+    /* Each blocking sample must bound its own wait. Never spin in a DDI.
+     * At most one post per retired job, at most one complete batch here. */
+    for (unsigned i=0;i<J19_FLOW_LIMIT;i++) {
+        j19_post post;
+        j19_sample sample;
+        int rc;
+        if (d->flow.index>=d->flow.count || d->flow.count>J19_FLOW_LIMIT ||
+            !d->ops->sample(d,d->flow.jobs[d->flow.index].engine,wait,&sample)) break;
+        rc=j19_flow_advance(&d->flow,&sample,d->ops->milliseconds(d),&post);
+        if (rc==J19_FLOW_OK) {
+            j19_d3d_retire(d);
+            d->writing=d->reading=NULL;
+            return DD_OK;
+        }
+        if (rc!=J19_FLOW_WAIT) break;
+        if (post.count && !d->ops->post(d,&post)) break;
+        if (!wait) return DDERR_WASSTILLDRAWING;
+        if (!post.count) break;
+    }
+    j19_flow_abort(&d->flow);
+    d->lost=TRUE;
+    return DDERR_SURFACELOST;
+}
+
+#define OFFSCREEN (DDSCAPS_OFFSCREENPLAIN|DDSCAPS_VIDEOMEMORY)
+static HRESULT describe(j19_device *d, const DDSURFACEDESC *desc, unsigned *pitch)
+{
+    DWORD required=DDSD_CAPS|DDSD_WIDTH|DDSD_HEIGHT, caps, allowed=OFFSCREEN|DDSCAPS_LOCALVIDMEM;
+    if (!d) return DDERR_SURFACELOST;
+    if (!desc || desc->dwSize!=sizeof *desc || (desc->dwFlags&required)!=required)
+        return DDERR_INVALIDPARAMS;
+    caps=desc->ddsCaps.dwCaps;
+    if (j19_d3d_available(d)) allowed|=DDSCAPS_3DDEVICE;
+    if ((caps&OFFSCREEN)!=OFFSCREEN || (caps&~allowed) ||
+        (desc->dwFlags&~(required|DDSD_PIXELFORMAT|DDSD_PITCH))) return DDERR_UNSUPPORTED;
+    if ((desc->dwFlags&DDSD_PIXELFORMAT) && !native_format(d,&desc->ddpfPixelFormat,0) &&
+        !((caps&DDSCAPS_3DDEVICE) && native_format(d,&desc->ddpfPixelFormat,1)))
+        return DDERR_INVALIDPIXELFORMAT;
+    if (!desc->dwWidth || !desc->dwHeight || desc->dwWidth>32704/d->bpp ||
+        desc->dwHeight>32767) return DDERR_INVALIDPARAMS;
+    *pitch=(desc->dwWidth*d->bpp+63)&~63u;
+    if ((desc->dwFlags&DDSD_PITCH) && desc->lPitch!=(LONG)*pitch) return DDERR_INVALIDPARAMS;
+    if (desc->dwHeight+((caps&DDSCAPS_3DDEVICE)?(desc->dwHeight&1):0)>(d->budget-d->used)/ *pitch) return DDERR_OUTOFVIDEOMEMORY;
+    return DD_OK;
+}
+
+static DWORD APIENTRY can_create(DD_CANCREATESURFACEDATA *p)
+{
+    unsigned pitch;
+    if (!p) return 0;
+    if (p->bIsDifferentPixelFormat && (!p->lpDDSurfaceDesc ||
+        !(p->lpDDSurfaceDesc->dwFlags&DDSD_PIXELFORMAT))) return HANDLED(p,DDERR_INVALIDPIXELFORMAT);
+    return HANDLED(p,describe(active(p->lpDD),p->lpDDSurfaceDesc,&pitch));
+}
+
+static DWORD APIENTRY create(DD_CREATESURFACEDATA *p)
+{
+    j19_device *d;
+    DD_SURFACE_LOCAL *l;
+    DD_SURFACE_GLOBAL *g;
+    DDSURFACEDESC *desc;
+    unsigned i, pitch, owner;
+    HRESULT hr;
+    j19_surface *s=NULL;
+    j19_gtt_region mem;
+    if (!p) return 0;
+    d=active(p->lpDD);
+    desc=p->lpDDSurfaceDesc;
+    hr=describe(d,desc,&pitch);
+    if (hr!=DD_OK) return HANDLED(p,hr);
+    if (p->dwSCnt!=1 || !p->lplpSList || !(l=p->lplpSList[0]) || !(g=l->lpGbl) ||
+        l->ddsCaps.dwCaps!=desc->ddsCaps.dwCaps || g->wWidth!=desc->dwWidth ||
+        g->wHeight!=desc->dwHeight || l->dwReserved1 || g->dwReserved1 ||
+        !(owner=d->ops->process(d))) return HANDLED(p,DDERR_INVALIDPARAMS);
+    for (i=0;i<J19_SURFACES;i++) {
+        j19_surface *v=d->surfaces+i;
+        if (v->local==l || v->global==g) return HANDLED(p,DDERR_SURFACEBUSY);
+        if (!s && !v->serial) s=v;
+    }
+    if (!s || d->last_serial==UINT_MAX) return HANDLED(p,DDERR_OUTOFVIDEOMEMORY);
+    s->owner=owner;
+    s->caps=l->ddsCaps.dwCaps;
+    s->alpha=(desc->dwFlags&DDSD_PIXELFORMAT) && (desc->ddpfPixelFormat.dwFlags&DDPF_ALPHAPIXELS);
+    s->image.width=desc->dwWidth;
+    s->image.height=desc->dwHeight;
+    s->image.pitch=pitch;
+    s->image.format=fmt(d);
+    s->bytes=pitch*(desc->dwHeight+((s->caps&DDSCAPS_3DDEVICE)?(desc->dwHeight&1):0));
+    if (!d->ops->allocate(d,s)) {
+        j19_zero(s,sizeof *s);
+        return HANDLED(p,DDERR_OUTOFVIDEOMEMORY);
+    }
+    if (s->image.handle.slot==d->status.slot || j19_gtt_describe(d->arena,s->image.handle,&mem) || !mem.writable ||
+        mem.requested_bytes<s->bytes || s->offset>UINT_MAX-s->bytes || (s->offset&63)) {
+        d->ops->release(d,s);
+        j19_zero(s,sizeof *s);
+        return HANDLED(p,DDERR_OUTOFVIDEOMEMORY);
+    }
+    /* Publish only after allocation, binding and validation have succeeded. */
+    s->serial=++d->last_serial;
+    s->dd=p->lpDD; s->local=l; s->global=g;
+    d->used+=s->bytes;
+    l->dwReserved1=g->dwReserved1=s->serial;
+    g->dwBlockSizeX=s->bytes; g->dwBlockSizeY=1;
+    g->fpVidMem=s->offset;
+    g->lPitch=desc->lPitch=(LONG)pitch;
+    desc->dwFlags|=DDSD_PITCH;
+    format(d,&g->ddpfSurface,s->alpha);
+    return HANDLED(p,DD_OK);
+}
+
+static DWORD APIENTRY destroy(DD_DESTROYSURFACEDATA *p)
+{
+    j19_device *d;
+    j19_surface *s;
+    HRESULT hr;
+    if (!p) return 0;
+    d=active(p->lpDD);
+    s=j19_lookup(d,p->lpDD,p->lpDDSurface);
+    if (!s) return HANDLED(p,DDERR_SURFACELOST);
+    if (s->locked || s->refs) return HANDLED(p,DDERR_SURFACEBUSY);
+    hr=j19_ready(d,s,TRUE);
+    if (hr!=DD_OK) return HANDLED(p,hr);
+    s->local->dwReserved1=s->global->dwReserved1=0;
+    s->global->fpVidMem=0;
+    d->used-=s->bytes;
+    d->ops->release(d,s);
+    j19_zero(s,sizeof *s);
+    return HANDLED(p,DD_OK);
+}
+static BOOL area(const j19_surface *s,const RECTL *r,j19_dd_rect *a)
+{
+    if (r->left<0 || r->top<0 || r->right<=r->left || r->bottom<=r->top ||
+        (unsigned)r->right>s->image.width || (unsigned)r->bottom>s->image.height) return FALSE;
+    a->left=r->left; a->top=r->top; a->right=r->right; a->bottom=r->bottom;
+    return TRUE;
+}
+static DWORD APIENTRY lock(DD_LOCKDATA *p)
+{
+    j19_device *d;
+    j19_surface *s;
+    j19_dd_rect r;
+    ULONG_PTR base;
+    unsigned offset=0;
+    HRESULT hr;
+    if (!p) return 0;
+    p->lpSurfData=NULL;
+    d=active(p->lpDD);
+    s=j19_lookup(d,p->lpDD,p->lpDDSurface);
+    if (!s) return HANDLED(p,DDERR_SURFACELOST);
+    if (s->locked) return HANDLED(p,DDERR_SURFACEBUSY);
+    if ((p->dwFlags&~(DDLOCK_WAIT|DDLOCK_DONOTWAIT|DDLOCK_READONLY|DDLOCK_WRITEONLY)) ||
+        ((p->dwFlags&DDLOCK_READONLY) && (p->dwFlags&DDLOCK_WRITEONLY)) ||
+        ((p->dwFlags&DDLOCK_WAIT) && (p->dwFlags&DDLOCK_DONOTWAIT)))
+        return HANDLED(p,DDERR_UNSUPPORTED);
+    if (p->bHasRect) {
+        if (!area(s,&p->rArea,&r)) return HANDLED(p,DDERR_INVALIDRECT);
+        offset=r.top*s->image.pitch+r.left*d->bpp;
+    }
+    hr=j19_ready(d,s,(p->dwFlags&DDLOCK_WAIT)!=0);
+    if (hr!=DD_OK) return HANDLED(p,hr);
+    base=d->ops->map(d,s,p->fpProcess,p->dwFlags);
+    if (!base) return HANDLED(p,DDERR_INVALIDPARAMS);
+    /* Enforce the conservative 2 GiB user split even on /3GB systems. */
+    if (base<0x10000u || base>0x80000000u-s->bytes) {
+        d->ops->unmap(d,s);
+        return HANDLED(p,DDERR_INVALIDPARAMS);
+    }
+    s->locked=TRUE;
+    p->lpSurfData=(PVOID)(base+offset);
+    return HANDLED(p,DD_OK);
+}
+static DWORD APIENTRY unlock(DD_UNLOCKDATA *p)
+{
+    j19_device *d;
+    j19_surface *s;
+    if (!p) return 0;
+    d=active(p->lpDD);
+    s=j19_lookup(d,p->lpDD,p->lpDDSurface);
+    if (!s) return HANDLED(p,DDERR_SURFACELOST);
+    if (!s->locked) return HANDLED(p,DDERR_NOTLOCKED);
+    d->ops->unmap(d,s);
+    s->locked=FALSE;
+    return HANDLED(p,DD_OK);
+}
+
+static DWORD APIENTRY blt(DD_BLTDATA *p)
+{
+    j19_device *d;
+    j19_surface *dst, *src=NULL;
+    j19_dd_rect to, from;
+    unsigned color=0, flags;
+    j19_job job;
+    HRESULT hr;
+    if (!p) return 0;
+    d=active(p->lpDD);
+    dst=j19_lookup(d,p->lpDD,p->lpDDDestSurface);
+    if (!dst) return HANDLED(p,DDERR_SURFACELOST);
+    if (p->IsClipped || (p->dwFlags&DDBLT_WAIT && p->dwFlags&DDBLT_DONOTWAIT) ||
+        p->bltFX.dwSize!=sizeof p->bltFX) return HANDLED(p,DDERR_UNSUPPORTED);
+    flags=p->dwFlags&~(DDBLT_WAIT|DDBLT_DONOTWAIT);
+    if (!area(dst,&p->rDest,&to)) return HANDLED(p,DDERR_INVALIDRECT);
+    if (flags==DDBLT_COLORFILL && !p->lpDDSrcSurface) {
+        color=p->bltFX.dwFillColor;
+    } else if (flags==DDBLT_ROP && p->bltFX.dwROP==SRCCOPY && p->lpDDSrcSurface) {
+        src=j19_lookup(d,p->lpDD,p->lpDDSrcSurface);
+        if (!src) return HANDLED(p,DDERR_SURFACELOST);
+        if (src->alpha!=dst->alpha) return HANDLED(p,DDERR_INVALIDPIXELFORMAT);
+        if (!area(src,&p->rSrc,&from)) return HANDLED(p,DDERR_INVALIDRECT);
+        if (from.right-from.left!=to.right-to.left || from.bottom-from.top!=to.bottom-to.top)
+            return HANDLED(p,DDERR_UNSUPPORTED);
+    } else return HANDLED(p,DDERR_UNSUPPORTED);
+    if (dst->locked || (src && src->locked)) return HANDLED(p,DDERR_SURFACEBUSY);
+    hr=j19_ready(d,NULL,(p->dwFlags&DDBLT_WAIT)!=0);
+    if (hr!=DD_OK) return HANDLED(p,hr);
+    if (d->submitted==UINT_MAX) return HANDLED(p,DDERR_OUTOFMEMORY);
+    if (!j19_engine_blt(d->arena,&dst->image,&to,src?&src->image:NULL,src?&from:NULL,
+                        color,d->status,d->submitted+1,&job)) return HANDLED(p,DDERR_INVALIDPARAMS);
+    hr=d->ops->blt(d,dst,src,&job);
+    if (hr==DD_OK) {
+        const j19_job *single=&job;
+        hr=j19_dispatch(d,dst,src,&single,1);
+    }
+    else if (hr==DDERR_SURFACELOST) d->lost=TRUE;
+    return HANDLED(p,hr);
+}
+
+static DWORD APIENTRY status(DD_GETBLTSTATUSDATA *p)
+{
+    j19_device *d;
+    j19_surface *s;
+    if (!p) return 0;
+    d=active(p->lpDD);
+    s=j19_lookup(d,p->lpDD,p->lpDDSurface);
+    if (!s) return HANDLED(p,DDERR_SURFACELOST);
+    if (p->dwFlags==DDGBS_CANBLT) {
+        if (s->locked) return HANDLED(p,DDERR_SURFACEBUSY);
+        return HANDLED(p,j19_ready(d,NULL,FALSE));
+    }
+    if (p->dwFlags!=DDGBS_ISBLTDONE) return HANDLED(p,DDERR_INVALIDPARAMS);
+    return HANDLED(p,j19_ready(d,s,FALSE));
+}
+
+BOOL APIENTRY DrvGetDirectDrawInfo(DHPDEV p,DD_HALINFO *h,DWORD *heaps,
+                                   VIDEOMEMORY *list,DWORD *codes,DWORD *fourcc)
+{
+    j19_device *d=j19_from_pdev(p);
+    (void)list; (void)fourcc;
+    if (!d || d->lost || !h || !heaps || !codes) return FALSE;
+    *heaps=*codes=0; /* private, driver-managed allocations only */
+    j19_zero(h,sizeof *h);
+    h->dwSize=sizeof *h;
+    h->vmiData.dwDisplayWidth=d->width;
+    h->vmiData.dwDisplayHeight=d->height;
+    h->vmiData.lDisplayPitch=(LONG)d->pitch;
+    h->vmiData.dwOffscreenAlign=64;
+    format(d,&h->vmiData.ddpfDisplay,0);
+    h->ddCaps.dwSize=sizeof h->ddCaps;
+    h->ddCaps.dwCaps=DDCAPS_BLT|DDCAPS_BLTCOLORFILL;
+    h->ddCaps.ddsCaps.dwCaps=OFFSCREEN|DDSCAPS_LOCALVIDMEM;
+    h->ddCaps.dwVidMemTotal=d->budget;
+    h->ddCaps.dwVidMemFree=d->budget-d->used;
+    h->ddCaps.dwRops[0xcc/32]=1u<<(0xcc%32);
+    if (j19_d3d_available(d)) j19_d3d_info(h);
+    return TRUE;
+}
+
+BOOL APIENTRY DrvEnableDirectDraw(DHPDEV p,DD_CALLBACKS *dd,
+                                  DD_SURFACECALLBACKS *s,DD_PALETTECALLBACKS *pal)
+{
+    j19_device *d=j19_from_pdev(p);
+    if (!d || d->lost || d->enabled || !dd || !s || !pal) return FALSE;
+    if (d->render && !j19_d3d_attach(d)) return FALSE;
+    j19_zero(dd,sizeof *dd); j19_zero(s,sizeof *s); j19_zero(pal,sizeof *pal);
+    dd->dwSize=sizeof *dd; dd->dwFlags=0x22;
+    dd->CanCreateSurface=can_create; dd->CreateSurface=create;
+    s->dwSize=sizeof *s; s->dwFlags=0x139;
+    s->DestroySurface=destroy; s->Lock=lock; s->Unlock=unlock;
+    s->Blt=blt; s->GetBltStatus=status;
+    pal->dwSize=sizeof *pal;
+    d->enabled=TRUE;
+    return TRUE;
+}
+
+VOID APIENTRY DrvDisableDirectDraw(DHPDEV p)
+{
+    j19_device *d=j19_from_pdev(p);
+    unsigned i;
+    if (!d || !d->enabled) return;
+    d->enabled=FALSE;
+    j19_d3d_detach(d);
+    if (!d->ops->quiesce(d)) {
+        d->lost=TRUE;
+        return;
+    }
+    j19_d3d_retire(d);
+    /* An abort with a possibly outstanding tail needs a fresh hardware
+     * epoch even after confirmed quiescence. Never reuse these receipts. */
+    if (d->flow.count) d->lost=TRUE;
+    d->writing=d->reading=NULL;
+    for (i=0;i<J19_SURFACES;i++) {
+        j19_surface *s=d->surfaces+i;
+        if (!s->serial) continue;
+        /* Never follow old runtime-owned DD object pointers during teardown. */
+        if (s->locked) d->ops->unmap(d,s);
+        d->ops->release(d,s);
+        j19_zero(s,sizeof *s);
+    }
+    d->used=0;
+}

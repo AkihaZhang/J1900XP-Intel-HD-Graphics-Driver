@@ -1,0 +1,312 @@
+"""Call the compiled NT x86 callback tables using modeled runtime objects.
+No XP runtime, registers or GPU involved. The render owner models fences only.
+"""
+from uuid import UUID
+from struct import pack, unpack_from
+import unittest
+from test_driver import IN, OUT, MEM, word
+from test_hal import Hal, INFO, LOCAL, obj, dd, LOST, LOCKED, BUSY, PARAM, NOMEM, UNSUPPORTED
+from test_eu import inputs, kernels, run_vs, run_ps
+
+TABLE=MEM+0x4000
+GUIDS=['7bf06990-8794-11d0-9139-080036d2ef02','0ba584e1-70b6-11d0-889d-00aa00bbb76a',
+       'ddf41230-ec0a-11d0-a9b6-00aa00c0993e']
+RT=0x6040
+INVALID=dd(130)
+UNPARSED=dd(3000)
+def op(code,count,*words):
+    return pack('<BBH',code,0,count)+word(*words)
+def state(*pairs):
+    return op(8,len(pairs),*[v for pair in pairs for v in pair])
+STATES=state((7,0),(22,1),(137,0))+op(25,2,0x10000,2,0x20000,0)
+CLEAR=op(42,0,9,0xff123456,0,0)
+TRI=op(50,1,0,16)+op(52,1,4,0,1)
+VERTS=b''.join(pack('<fffI',x,y,.5,c) for x,y,c in
+                 ((-.5,-.5,0xffff0000),(.5,-.5,0xff00ff00),(0.,.5,0xff0000ff)))
+
+class D3D(Hal):
+    def __init__(self):
+        super().__init__(render=True)
+        assert self.get(INFO+400)[0]==12 and self.get(INFO+404)[0]==0
+        assert self.get(INFO+84)[0]&1==0  # no DDCAPS_3D claim
+        self.gdi=self.get(INFO+396)[0]
+        self.cb,self.cb2,self.cb3=(self.get_table(g,n) for g,n in zip(GUIDS,(140,28,24)))
+        assert self.cb==self.get(self.get(INFO+408)[0],35)
+        assert self.cb[:1]==(140,) and all(self.cb[1:4]) and not any(self.cb[4:])
+        assert self.cb2[:2]==(28,1) and self.cb2[2] and not any(self.cb2[3:])
+        assert self.cb3[:2]==(24,13) and self.cb3[2] and not self.cb3[3] and all(self.cb3[4:])
+    def info_for(self,g,n):
+        self.put(TABLE,b'\xcc'*256)
+        self.put(IN,word(self.pdev,44,0)+UUID(g).bytes_le+word(n,TABLE,-1&0xffffffff,0))
+        assert self.call(self.gdi,IN)==1
+        return self.get(IN+36,2)
+    def get_table(self,g,n):
+        assert self.info_for(g,n)==(n,0)
+        assert self.get(TABLE+n)[0]==0xcccccccc
+        return self.get(TABLE,n//4)
+    def snap(self,kind,data):
+        self.put(OUT,word(len(data))+data)
+        token=self.control(5,kind)
+        assert token==0x90000000+kind
+        return token
+    def summary(self):
+        assert self.control(6)
+        n,p,k,bad=self.get(OUT,4)
+        assert not bad
+        return n,p,k
+    def plan(self,i):
+        ptr=self.control(7,i)
+        assert ptr
+        job=self.control(8,i)
+        engine,addr,seq,epoch,n=self.get(job,5)
+        assert epoch==1 and seq
+        if self.get(ptr)[0]==2:
+            assert engine==2 and n==10 and self.get(job+44,4)==(0x13004002,addr|4,seq,epoch)
+            return self.get(job+20,6)
+        assert engine==1 and n==2
+        assert self.get(ptr)[0]==1
+        ptr+=4
+        page=bytes(self.uc.mem_read(ptr,4096))
+        cmds=self.get(ptr+4096,90)
+        base=self.get(ptr+4456)[0]
+        assert cmds[27]==base+0x201 and cmds[75:77]==(base+0x600,base+0x62f)
+        assert cmds[32]==0x300 and cmds[66]==0x440
+        assert self.get(job+20,2)==(0x18800000,base+4096)
+        assert self.control(9,i)==1
+        assert self.uc.mem_read(OUT,4096)==page
+        batch=self.get(OUT+4096,244)
+        assert batch[-4:]==(addr,seq,epoch,0x05000000)
+        assert self.uc.mem_read(OUT+4096+244*4,8192-244*4)==bytes(8192-244*4)
+        return page,cmds,base
+    def ctx(self,i=0,z=0,pid=77,rc=1):
+        self.put(IN,word(LOCAL,obj(i),z,pid,0,0xffffffff))
+        assert self.call(self.cb[1],IN)==rc
+        return self.get(IN+16,2)
+    def new(self,i=0):
+        assert not self.create(i,caps=RT)
+        c,hr=self.ctx(i)
+        assert not hr and c
+        return c
+    def end_context(self,c,rc=1):
+        self.put(IN,word(c,0xffffffff))
+        assert self.call(self.cb[2],IN)==rc
+        return self.get(IN+4)[0]
+    def target(self,c,i,z=0):
+        return self.request(self.cb2[2],12,c,obj(i),z,-1)
+    def validate(self,c):
+        hr=self.request(self.cb3[4],16,c,0,0,-1,-1)
+        return hr,self.get(IN+12)[0]
+    def clear(self,c,color=0xff123456,rects=(),flags=1):
+        token=self.snap(4,b''.join(pack('<4i',*r) for r in rects)) if rects else 0
+        return self.request(self.cb3[2],28,c,flags,color,0,0,token,len(rects),-1)
+    def draw(self,c,cmd,vb=VERTS,flags=0,rc=1,**changes):
+        # Offsets in bytes. Vertex *length* is a count, never a byte size.
+        ct=self.snap(1,b'HEAD'+cmd)
+        vt=self.snap(3 if flags&1 else 2,b'PADDING!'+vb) if vb else 0
+        params=dict(ctx=c,flags=flags,fvf=0x42,token=ct,offset=4,size=len(cmd),
+                    vertex=vt,voff=8,count=len(vb)//16,reqv=0,reqc=0,rs=0,stride=16,err=0xffffffff)
+        assert set(changes)<=set(params)
+        params.update(changes)
+        self.put(IN,word(*params.values()))
+        assert self.call(self.cb3[5],IN)==rc
+        return self.get(IN+48,2)
+
+class Driver3D(unittest.TestCase):
+    def test_tables(self):
+        d=D3D()
+        for g,n in zip(GUIDS,(140,28,24)):
+            assert d.info_for(g,n-1)==(n,dd(690))
+            assert d.uc.mem_read(TABLE,256)==b'\xcc'*256
+            assert d.info_for(g,n+1)==(n,0)
+            assert d.get(TABLE+n)[0]==0xcccccccc
+        assert d.info_for(GUIDS[2][:-1]+'a',24)==(0,dd(40))
+        d.close()
+    def test_info2(self):
+        d=D3D()
+        guid=UUID('f828169c-a8e8-11d2-a1f2-00a0c983eaf6').bytes_le
+        def query(kind,n,index=0,magic=0xffffffff,outer=0):
+            original=word(0xabcd,magic,kind,n,index,0x900)+b'\xcc'*48
+            d.put(TABLE,original)
+            d.put(IN,word(d.pdev,44,0)+guid+word(outer,TABLE,0xcccccccc,1))
+            assert d.call(d.gdi,IN)==1
+            size,hr=d.get(IN+36,2)
+            actual=bytes(d.uc.mem_read(TABLE,len(original)))
+            assert actual[:16]==original[:16] and actual[size:]==original[size:]
+            return size,hr
+        for kind in (1,16,35,0xffffffff):
+            assert query(kind,128)==(0,dd(40))
+        assert query(2,24,magic=480)==(0,dd(40))
+        assert query(2,23,outer=0xffffffff)==(0,dd(690))
+        assert query(4,24,0x900)==(24,0)
+        assert query(4,24,0x800)==(24,0)
+        assert query(4,24,0xffff)==(0,UNSUPPORTED)
+        assert query(2,24,outer=1)==(24,0)
+        assert d.get(TABLE+16,2)==(2,0x900)
+        assert query(3,51,0)==(0,dd(690))
+        for i in range(2):
+            assert query(3,52,i)==(52,0)
+            assert d.get(TABLE+16,9)==(i,32,0x200000,22-i,0,8 if i else 0x4008,0,0,0)
+        assert query(3,52,2)==(0,PARAM)
+        d.put(IN,word(d.pdev,8,0)+guid+word(0,TABLE,0xcccccccc,1))
+        assert d.call(d.gdi,IN)==0 and d.get(IN+36,2)==(0xcccccccc,1)
+        d.close()
+    def test_context(self):
+        d=D3D()
+        assert not d.create(0) and d.ctx()==(0,PARAM)
+        assert not d.create(1,caps=RT)
+        assert d.ctx(1,pid=1)==(0,INVALID) and d.ctx(1,obj(0))==(0,UNSUPPORTED)
+        contexts=[d.ctx(1)[0] for _ in range(4)]
+        assert len(set(contexts))==4 and all(contexts)
+        assert d.ctx(1,rc=0x201)==(0,0x8007000e)
+        assert d.destroy(1)==LOCKED
+        for c in contexts[1:]: assert not d.end_context(c)
+        c=contexts[0]
+        assert not d.create(2,45,47,RT)
+        assert d.target(c,0)==PARAM and d.target(c,2,obj(0))==UNSUPPORTED
+        assert d.destroy(1)==LOCKED and not d.target(c,2)
+        assert not d.destroy(1) and d.destroy(2)==LOCKED
+        assert not d.clear(c)
+        assert d.plan(0)[3]==(47<<16|45)
+        assert not d.step()
+        d.control(3,92)
+        assert d.end_context(c,0x200)==INVALID
+        assert d.request(d.cb[3],4,77,0)==INVALID
+        d.control(3,77)
+        assert not d.request(d.cb[3],4,77,0)
+        assert d.draw(c,TRI,rc=0x200)[0]==INVALID
+        c2,hr=d.ctx(2)
+        assert not hr and c2!=c
+        d.close()
+        d.begin()
+        assert d.end_context(c2,0x200)==INVALID
+        d.close()
+    def test_plan(self):
+        d=D3D()
+        c=d.new()
+        assert d.validate(c)==(UNSUPPORTED,0)
+        assert d.draw(c,STATES,b'')==(0,0) and d.validate(c)==(0,1)
+        assert d.summary()==(0,0,0)
+        assert d.draw(c,CLEAR+TRI,flags=1)==(0,0)
+        assert d.lock(0)[0]==BUSY and d.draw(c,TRI)[0]==BUSY
+        assert d.summary()==(2,1,2)
+        fill=d.plan(0)
+        page,cmds,base=d.plan(1)
+        assert fill==(0x54300004,0x03f00100,0,0x400040,0x106000,0xff123456)
+        assert unpack_from('<I',page,0x44)[0]==fill[4]!=base
+        vs,ps=kernels(page)
+        coeff,vertices=inputs(page)
+        assert run_vs(vs,coeff,vertices[:2])==((-.5,-.5,.5,1.,.5,-.5,.5,1.),
+                                                 (1.,0.,0.,1.,0.,1.,0.,1.))
+        assert len(ps)==80 and cmds[83:]==(0x7b000005,4,3,0,1,0,0)
+        assert not d.step() and d.summary()==(2,0,0)
+        assert not d.clear(c,rects=[(3,2,7,8),(0,0,1,1)])
+        assert d.plan(0)[2:4]==(0x20003,0x80007) and d.plan(1)[3]==0x10001
+        assert not d.step()
+        assert d.clear(c,flags=3)==UNSUPPORTED
+        assert d.clear(c,rects=[(1,2,3,4),(3,2,1,0)])==PARAM
+        assert not d.lock(0)[0] and d.draw(c,TRI)[0]==LOCKED
+        assert not d.unlock(0)
+        assert not d.end_context(c) and not d.destroy(0)
+        d.close()
+    def test_indexed_strips_fans(self):
+        d=D3D()
+        c=d.new()
+        vertices=b''.join(pack('<fffI',i*.1,.25,.5,0xffabcdef) for i in range(10))
+        strip=op(20,3)+pack('<6H',0,1,3,6,4,5)
+        fan=op(22,3)+pack('<6H',4,3,0,1,2,5)
+        want=[(1,3,6),(3,4,6),(6,4,5),(4,5,7),(5,6,7),(6,9,7)]
+        header=STATES+op(47,1,0x42)+op(56,1,0)
+        assert d.draw(c,header+strip+fan,vertices)==(0,0)
+        for i,ids in enumerate(want):
+            page,cmds,_=d.plan(i)
+            for j,index in enumerate(ids):
+                assert page[1536+16*j:1552+16*j]==vertices[16*index:16*index+12]+bytes.fromhex('abcdefff')
+            assert cmds[84:86]==(4,3)
+        assert not d.step()
+        assert d.draw(c,strip+fan,vertices[:-16])==(PARAM,4+len(strip))
+        assert d.draw(c,strip+op(56,1,99),vertices)==(UNPARSED,4+len(strip))
+        assert d.summary()==(6,0,0)
+        assert d.draw(c,op(47,1,0),b'')==(0,0)
+        assert d.draw(c,TRI)[0]==PARAM
+        assert d.draw(c,op(47,1,0x42)+TRI)==(0,0)
+        d.close()
+    def test_bounds(self):
+        d=D3D()
+        c=d.new()
+        for args in [dict(offset=0xfffffffe),dict(size=len(TRI)+1),dict(voff=0xfffffff1),
+                     dict(count=48),dict(count=0xffffffff),dict(stride=0),dict(stride=20),
+                     dict(token=0),dict(token=0x77777777),dict(vertex=0x90000001),
+                     dict(vertex=0xfffffffe),dict(vertex=0x90000003),dict(size=0)]:
+            assert d.draw(c,TRI,**args)[0]==PARAM,args
+        assert d.draw(c,TRI,flags=2)[0]==UNSUPPORTED
+        assert d.draw(c,TRI,fvf=0x44)[0]==UNSUPPORTED
+        assert d.draw(c,STATES+TRI,count=2)==(PARAM,4+len(STATES)+12)
+        assert d.draw(c,STATES+op(255,1))==(UNPARSED,4+len(STATES))
+        assert d.draw(c,STATES+TRI[:-1])==(PARAM,4+len(STATES)+12)
+        assert d.draw(c,STATES+TRI*17)[0]==0x8007000e
+        assert d.validate(c)==(UNSUPPORTED,0) and d.summary()==(0,0,0)
+        assert d.draw(c,STATES+TRI,flags=0x3d)==(0,0)
+        d.close()
+    def test_transaction(self):
+        d=D3D()
+        c=d.new()
+        # A clear and an otherwise valid first draw may not slip through.
+        seq=STATES+CLEAR+TRI+state((7,1))+TRI
+        assert d.draw(c,seq)==(UNSUPPORTED,4+len(seq)-16)
+        assert d.validate(c)==(UNSUPPORTED,0) and d.summary()==(0,0,0)
+        for fault,error in ((7,NOMEM),(8,NOMEM),(9,BUSY)):
+            d.control(4,fault)
+            assert d.draw(c,STATES+CLEAR+TRI*2)[0]==error
+            assert d.summary()==(0,0,0) and d.validate(c)==(UNSUPPORTED,0)
+        d.control(4)
+        assert d.draw(c,STATES+TRI+state((22,2))+TRI)==(0,0)
+        a,b=d.plan(0),d.plan(1)
+        assert a[2]!=b[2] and a[1][38]==0x10000 and b[1][38]==0x20000
+        assert not d.step() and d.summary()==(2,0,0)
+        assert d.draw(c,TRI*16)==(0,0)
+        assert len({d.plan(i)[2] for i in range(16)})==16
+        assert not d.step() and d.summary()==(18,0,0)
+        assert d.draw(c,TRI)==(0,0) and d.step(50)==LOST
+        assert d.summary()==(19,1,1) and d.lock(0)[0]==LOST
+        d.close()
+        assert d.summary()==(19,0,0)
+    def test_argb(self):
+        d=D3D()
+        assert d.can(caps=RT,different=1,alpha=0xff000000)==0
+        assert d.can(caps=RT,different=1,alpha=0x80000000)==dd(145)
+        assert not d.create(0,caps=RT,alpha=0xff000000) and not d.create(1)
+        assert d.blt(1,(0,0,3,3),0,(0,0,3,3))==dd(145)
+        c,hr=d.ctx()
+        assert not hr
+        assert d.draw(c,STATES+CLEAR+TRI)==(0,0)
+        assert d.plan(0)[5]==0xff123456
+        assert not d.step()
+        d.close()
+
+    def test_engine_order(self):
+        def progress():
+            assert d.control(10)
+            return d.get(OUT,7)
+        d=D3D()
+        c=d.new()
+        assert d.draw(c,STATES+CLEAR+TRI+CLEAR)==(0,0)
+        assert progress()==(1,0,3,0,0,3,0)
+        d.control(4,15)
+        assert d.status(0)==BUSY and progress()==(2,1,3,0,1,3,0)
+        assert d.status(0)==BUSY and progress()==(3,2,3,2,1,3,0)
+        assert d.status(0)==0 and progress()==(3,0,0,2,3,3,0)
+        d.control(4)
+        assert not d.blt(0,(0,0,1,1))
+        assert not d.step() and progress()==(4,0,0,2,4,4,0)
+        d.close()
+        for fault in (11,12,13,14):
+            d=D3D()
+            c=d.new()
+            d.control(4,fault)
+            assert d.draw(c,STATES+CLEAR+TRI)[0]==(LOST if fault==12 else 0)
+            assert d.step()==LOST and d.summary()==(2,1,2)
+            assert progress()[-1]==4 and d.lock(0)[0]==LOST
+            d.close()
+            assert d.summary()==(2,0,0)
+
+if __name__=='__main__': unittest.main(verbosity=2)

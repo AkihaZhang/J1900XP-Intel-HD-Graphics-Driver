@@ -1,0 +1,160 @@
+"""Optional independent Gen7 packet check using Mesa's pinned XML (not bundled)."""
+from hashlib import sha256
+from pathlib import Path
+from xml.etree import ElementTree as ET
+import sys
+
+XML_SHA256 = 'f75f4a73967b9c518d3240f8574ef8fb29bbfc86185ae88f29d524cd8e6dd59d'
+STATES = {0x40:'RENDER_SURFACE_STATE', 0x80:'BINDING_TABLE_STATE', 0xc0:'SF_CLIP_VIEWPORT',
+          0x100:'CC_VIEWPORT', 0x120:'SCISSOR_RECT', 0x140:'BLEND_STATE_ENTRY',
+          0x180:'DEPTH_STENCIL_STATE', 0x1c0:'COLOR_CALC_STATE'}
+
+def index_xml(path):
+    data = Path(path).read_bytes()
+    if sha256(data).hexdigest() != XML_SHA256:
+        sys.exit("Expected mesa-22.3.6/src/intel/genxml/gen7.xml")
+    root = ET.fromstring(data)
+    structs = {e.get('name'):e for e in root.findall('struct')}
+    commands = {}
+    for e in root.findall('instruction'):
+        header = 0
+        for f in e.findall('field'):
+            if f.get('default') and int(f.get('start')) >= 16 and int(f.get('end')) < 32:
+                header |= int(f.get('default'),0) << int(f.get('start'))
+        if e.get('name').startswith(('3D', 'PIPE_', 'PIPELINE_', 'STATE_BASE_', 'MI_BATCH_BUFFER_END')):
+            assert header not in commands, e.get('name')
+            commands[header] = e
+    return structs, commands
+
+def fields(structs, e, bits, start=0):
+    for f in e:
+        if f.tag == 'group':
+            base, width = int(f.get('start')), int(f.get('size'))
+            count = int(f.get('count'))
+            if count == 0:
+                count, extra = divmod(bits-base, width)
+                assert count and extra == 0
+            for i in range(count):
+                yield from fields(structs,f,width,start+base+i*width)
+        if f.tag == 'field':
+            pos, end = int(f.get('start')), int(f.get('end'))
+            assert end < bits, (f.get('name'), end, bits)
+            sub = structs.get(f.get('type'))
+            if sub is not None:
+                yield from fields(structs,sub,end-pos+1,start+pos)
+            else:
+                yield f, start+pos, end-pos+1
+
+def unpack(structs, e, data):
+    name = e.get('name')
+    bits = len(data)*8
+    word = int.from_bytes(data, 'little')
+    values, used = {}, 0
+    for f, shift, width in fields(structs,e,bits):
+        mask = (1 << width)-1
+        val = (word >> shift) & mask
+        key, kind = f.get('name'), f.get('type')
+        used |= mask << shift
+        if f.get('nonzero') == 'true':
+            assert val, (name, key, shift, 'nonzero')
+        if kind in ('mbz','mbo'):
+            assert val == (mask if kind=='mbo' else 0), (name, shift, kind)
+        if key == 'DWord Length':
+            assert val+int(e.get('bias')) == len(data)//4, (name, val)
+        elif f.get('default') is not None:
+            assert val == int(f.get('default'),0), (name, key, val, f.get('default'))
+        if kind in ('address', 'offset'):
+            val <<= shift % 32
+        values.setdefault(key, []).append(val)
+    assert not word & ~used, (name, 'reserved bits', hex(word & ~used))
+    return values
+
+def decode(tables, data):
+    structs, commands = tables
+    assert len(data)==12288
+    result = {}
+    for off, name in STATES.items():
+        e = structs[name]
+        result[name]=[unpack(structs,e,data[off:off+4*int(e.get('length'))])]
+    cursor = 4096
+    while cursor < 8192:
+        word = int.from_bytes(data[cursor:cursor+4],'little')
+        e = commands.get(word & 0xffff0000)
+        assert e is not None, (hex(word),hex(cursor))
+        name = e.get('name')
+        n = int(e.get('length') or ((word&255)+int(e.get('bias'))))
+        assert n > 0 and cursor+4*n<=8192
+        result.setdefault(name,[]).append(unpack(structs,e,data[cursor:cursor+4*n]))
+        cursor += n*4
+        if name=='MI_BATCH_BUFFER_END':
+            break
+    assert 'MI_BATCH_BUFFER_END' in result and not any(data[cursor:])
+    return result
+
+
+def validate(tables,data):
+    decoded = decode(tables,data)
+    def check(name, key, value, idx=0):
+        if name not in decoded:
+            name='3DSTATE_'+name
+        actual=decoded[name][idx][key]
+        assert actual==(value if isinstance(value,list) else [value]), (name,key,actual,value)
+    base=0x104000
+    for prefix in ('General State','Dynamic State','Indirect Object','Instruction','Surface State'):
+        check('STATE_BASE_ADDRESS',prefix+' Base Address',base)
+        check('STATE_BASE_ADDRESS',prefix+' Base Address Modify Enable',1)
+        check('STATE_BASE_ADDRESS',prefix+' MOCS',1)
+        if prefix!='Surface State':
+            check('STATE_BASE_ADDRESS',prefix+' Access Upper Bound',base+4096)
+            check('STATE_BASE_ADDRESS',prefix+' Access Upper Bound Modify Enable',1)
+    check('BINDING_TABLE_POINTERS_PS','Pointer to PS Binding Table',0x80)
+    check('BINDING_TABLE_STATE','Surface State Pointer',0x40)
+    check('RENDER_SURFACE_STATE','Surface Base Address',0x109000)
+    check('RENDER_SURFACE_STATE','Surface Format',192)
+    check('RENDER_SURFACE_STATE','Surface Pitch',255)
+    check('MULTISAMPLE','Pixel Location',1)
+    check('URB_VS','VS URB Starting Address',1)
+    check('URB_VS','VS Number of URB Entries',64)
+    check('URB_VS','VS URB Entry Allocation Size',1)
+    check('PUSH_CONSTANT_ALLOC_VS','Constant Buffer Size',8)
+    check('CONSTANT_VS','Read Length',[6,0,0,0])
+    check('CONSTANT_VS','Buffer',[base+0x200,0,0,0])
+    check('VS','Kernel Start Pointer',0x300)
+    check('VS','Dispatch GRF Start Register For URB Data',1)
+    check('PS','Kernel Start Pointer 0',0x440)
+    check('PS','Dispatch GRF Start Register For Constant/Setup Data 0',4)
+    check('PS','8 Pixel Dispatch Enable',1)
+    check('SBE','Vertex URB Entry Read Offset',1)
+    check('WM','Barycentric Interpolation Mode',1)
+    check('VERTEX_BUFFERS','Buffer Starting Address',base+0x600)
+    check('VERTEX_BUFFERS','End Address',base+0x62f)
+    check('VERTEX_ELEMENTS','Source Element Offset',[0,12])
+    check('VERTEX_ELEMENTS','Source Element Format',[64,199])
+    check('3DPRIMITIVE','Primitive Topology Type',4)
+    check('3DPRIMITIVE','Vertex Count Per Instance',3)
+    check('3DPRIMITIVE','Instance Count',1)
+    check('PIPE_CONTROL','Render Target Cache Flush Enable',1)
+    check('PIPE_CONTROL','Instruction Cache Invalidate Enable',1,1)
+    check('PIPE_CONTROL','Destination Address Type',1,-1)
+    check('PIPE_CONTROL','Post Sync Operation',1,-1)
+    check('PIPE_CONTROL','Address',0x101000,-1)
+    check('PIPE_CONTROL','Immediate Data',(77<<32)|2,-1)
+    return sum(map(len,decoded.values()))-len(STATES)
+
+if __name__=='__main__':
+    if not __debug__ or len(sys.argv)!=3:
+        sys.exit("python tests/check_genxml.py /path/to/gen7.xml build/engine.fixture")
+    tables=index_xml(sys.argv[1])
+    data=Path(sys.argv[2]).read_bytes()
+    count=validate(tables,data)
+    # Reserved field, invalid length, omitted MOCS, wrong primitive or fence, overfetch.
+    for byte,bit in [(0x80,1),(4096,1),(4096+4*13+1,1),(4096+4*232,1),
+                     (4096+4*241,1),(12287,128)]:
+        bad=bytearray(data)
+        bad[byte]^=bit
+        try:
+            validate(tables,bad)
+        except AssertionError:
+            continue
+        sys.exit(f"accepted altered packet at {byte}")
+    print(f'PASS: Mesa Gen7 XML, {count} commands, {len(STATES)} indirect states and 6 negative controls')

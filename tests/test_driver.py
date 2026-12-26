@@ -56,7 +56,7 @@ class Image:
         esp=STACK-len(frame)
         self.put(esp,frame)
         self.uc.reg_write(UC_X86_REG_ESP,esp)
-        self.uc.emu_start(addr,STOP,count=300000)
+        self.uc.emu_start(addr,STOP,count=getattr(self,"instruction_limit",300000))
         assert self.uc.reg_read(UC_X86_REG_EIP)==STOP,'instruction limit'
         assert self.uc.reg_read(UC_X86_REG_ESP)==STACK,'stdcall stack mismatch'
         return self.uc.reg_read(UC_X86_REG_EAX)
@@ -217,9 +217,9 @@ class Display(Image):
         assert self.call(self.entry,0x30101,8,CI)==0
         assert self.call(self.entry,0x30101,12,CI)==1
         ver,n,t=self.get(CI,3)
-        assert ver==0x30000 and n==10
+        assert ver==0x30000 and n==13
         self.f=dict(self.get(t+8*i,2) for i in range(n))
-        assert set(self.f)=={0,1,2,3,4,5,8,18,19,41}
+        assert set(self.f)=={0,1,2,3,4,5,8,18,19,41,59,60,61}
     def EngAllocMem(self,flags,n,tag):
         p=self.heap
         self.heap+=(n+15)&~15
@@ -269,7 +269,15 @@ class Display(Image):
         dm=OUT+index*220
         assert self.get(dm+172,2)==expected[index]
         pdev=self.call(self.f[0],dm,0,0,0,512,IN,512,IN+512,0,0,55)
-        assert pdev
+        assert pdev and not (self.get(IN+512)[0]&0x4000)
+        # The GDI product has no backend, including after successful mode set.
+        for addr in (OUT+1024, OUT+1600, OUT+1700):
+            self.put(addr, bytes([0x5a])*416)
+        assert not self.call(self.f[59],pdev,OUT+1024,OUT+1600,0,OUT+1700,0)
+        assert not self.call(self.f[60],pdev,OUT+1024,OUT+1600,OUT+1700)
+        self.call(self.f[61],pdev)
+        for addr in (OUT+1024, OUT+1600, OUT+1700):
+            assert self.uc.mem_read(addr,416)==bytes([0x5a])*416
         self.call(self.f[1],pdev,66)
         return pdev
     def end(self,pdev):

@@ -6,6 +6,8 @@ import struct
 import pefile
 from test_tools import MockXP, TARGET, CPU, PITCH, PIXELS
 from test_driver import Image, BIN, MEM, IN, OUT
+from test_d3dhal import D3D, RT
+from test_eu import inputs, kernels, run_vs, run_ps
 
 class Encoder(Image):
     def __init__(self):
@@ -58,11 +60,50 @@ def pixels(image,vertices,matrix):
             if inside: struct.pack_into('<I',image,y*PITCH+x*4,fg)
     return bytes(image)
 
+class DriverEncoder:
+    """Make the real callback objects produce the same draw as the simpler
+    offline oracle above. No simulated GPU pixels enter the driver."""
+    def encode(self,cmd,vb,bg):
+        d=D3D()
+        assert not d.create(0,caps=RT,alpha=0xff000000)
+        c,result=d.ctx()
+        assert not result and d.draw(c,cmd,vb,flags=1)==(0,0)
+        assert d.summary()==(2,1,2)
+        fill=d.plan(0)
+        page,words,base=d.plan(1)
+        assert fill[2:4]==(0,0x400040) and fill[5]==bg
+        assert struct.unpack_from('<I',page,68)[0]==fill[4]
+        assert words[70]>>16==4 and words[35]>>20==1 and words[49]==0x400810
+        assert words[1]==16 and words[83:]==(0x7b000005,4,3,0,1,0,0)
+        assert words[75]==base+0x600
+        coeff,vertices=inputs(page)
+        vs,ps=kernels(page)
+        # Invoke the reference model for one pair plus a final odd vertex.
+        points=[]
+        colors=[]
+        for start in (0,2):
+            pair=vertices[start:start+2]
+            pos,rgba=run_vs(vs,coeff,pair if len(pair)==2 else pair*2)
+            for i in range(len(pair)):
+                a,b,z,w=pos[4*i:4*i+4]
+                points.append((a/w,b/w,z/w))
+                colors.append(rgba[4*i:4*i+4])
+        grad=tuple(v for a,b,c in zip(*colors) for v in (b-a,c-a,0.,a))
+        shades=run_ps(ps,grad,(0.,1.,0.,.25,.25,.5,.25,.5),(0.,0.,1.,.5,.5,.5,.25,0.))
+        assert all(c==shades[0] for c in shades)
+        output=b''.join(struct.pack('<fff4B',*p,*(round(255*v) for v in shades[0])) for p in points)
+        assert not d.step() and not d.end_context(c) and not d.destroy(0)
+        d.close()
+        # Expand destination into CPU readback pitch with untouched padding.
+        image=bytearray((struct.pack('<I',fill[5])*64+b'\xa5'*64)*64)
+        return image,output,struct.unpack_from('<6f',page,0xc0)
+
 class Trace(MockXP):
-    def __init__(self,pe):
+    def __init__(self,pe,replay=None):
         super().__init__(pe,'pass')
         self.cmd=bytearray()
-        self.encoder=Encoder()
+        self.replay=replay
+        self.captured=None
     def d3d(self,name,obj,*a):
         if name=='SetViewport':
             self.cmd.extend(struct.pack('<BBH',28,0,1)+bytes(self.uc.mem_read(a[0],16)))
@@ -79,14 +120,32 @@ class Trace(MockXP):
             self.cmd.extend(struct.pack('<BBHII',50,0,1,0,a[3]))
             self.cmd.extend(struct.pack('<BBHIII',52,0,1,a[0],0,a[1]))
             vb=bytes(self.uc.mem_read(a[2],48))
-            self.image=pixels(*self.encoder.encode(bytes(self.cmd),vb,self.bg))
-        elif name=='GetRenderTargetData':
+            assert self.captured is None
+            self.captured=(bytes(self.cmd),vb,self.bg)
+            if self.replay is not None:
+                assert self.captured==self.replay[0]
+        elif name=='GetRenderTargetData' and self.replay is not None:
             assert a==(TARGET,CPU)
-            self.uc.mem_write(PIXELS,self.image)
+            self.uc.mem_write(PIXELS,self.replay[1])
             return 0
         return super().d3d(name,obj,*a)
 
 if __name__=='__main__':
     with pefile.PE(str(BIN/'j19d3d.exe')) as app:
-        Trace(app).run(0,'hal_hwvp_triangle=PASS')
+        # Do not start another emulator inside a Unicorn code hook. Capture the
+        # call once, evaluate both driver paths outside the EXE's timeout, then
+        # replay each result through the actual diagnostic and check its inputs.
+        recorder=Trace(app)
+        recorder.run(0,'hal_hwvp_triangle=PASS')
+        recorded=recorder.captured
+        assert recorded is not None
+        images=[]
+        for encoder in (Encoder(),DriverEncoder()):
+            image=pixels(*encoder.encode(*recorded))
+            replay=Trace(app,(recorded,image))
+            replay.run(0,'hal_hwvp_triangle=PASS')
+            assert replay.captured==recorded
+            images.append(image)
+        assert images[0]==images[1]
+    print('PASS: x86 D3D9 EXE -> synthetic DP2 -> x86 NT HAL -> EU model -> CPU oracle (no GPU)')
     print('PASS: x86 diagnostic -> synthetic DP2 -> x86 GGTT + BLT queue + Gen7 state and VF -> CPU triangle oracle -> 8 samples (no GPU)')

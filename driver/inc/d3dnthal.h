@@ -1,1 +1,83 @@
-/* No DX callbacks are registered in this build. */
+#pragma once
+/* NT DX runtime callbacks, x86 only. Never use the Win9x DDHAL layout. */
+typedef struct {
+    DD_DIRECTDRAW_LOCAL *lpDDLcl;
+    DD_SURFACE_LOCAL *lpDDSLcl, *lpDDSZLcl;
+    DWORD dwPID;
+    ULONG_PTR dwhContext;
+    HRESULT ddrval;
+} D3DNTHAL_CONTEXTCREATEDATA;
+typedef struct {
+    ULONG_PTR dwhContext;
+    HRESULT ddrval;
+} D3DNTHAL_CONTEXTDESTROYDATA;
+typedef struct {
+    DWORD dwPID;
+    HRESULT ddrval;
+} D3DNTHAL_CONTEXTDESTROYALLDATA;
+typedef struct {
+    DWORD dwSize;
+    DWORD (APIENTRY *ContextCreate)(D3DNTHAL_CONTEXTCREATEDATA *);
+    DWORD (APIENTRY *ContextDestroy)(D3DNTHAL_CONTEXTDESTROYDATA *);
+    DWORD (APIENTRY *ContextDestroyAll)(D3DNTHAL_CONTEXTDESTROYALLDATA *);
+    PVOID unused[31];
+} D3DNTHAL_CALLBACKS;
+typedef struct {
+    ULONG_PTR dwhContext;
+    DD_SURFACE_LOCAL *lpDDS, *lpDDSZ;
+    HRESULT ddrval;
+} D3DNTHAL_SETRENDERTARGETDATA;
+typedef struct {
+    DWORD dwSize, dwFlags;
+    DWORD (APIENTRY *SetRenderTarget)(D3DNTHAL_SETRENDERTARGETDATA *);
+    PVOID unused[4];
+} D3DNTHAL_CALLBACKS2;
+typedef struct {
+    ULONG_PTR dwhContext;
+    DWORD dwFlags, dwVertexType;
+    DD_SURFACE_LOCAL *lpDDCommands;
+    DWORD dwCommandOffset, dwCommandLength;
+    DD_SURFACE_LOCAL *lpDDVertex;
+    DWORD dwVertexOffset, dwVertexLength, dwReqVertexBufSize, dwReqCommandBufSize;
+    LPDWORD lpdwRStates;
+    union { DWORD dwVertexSize; HRESULT ddrval; };
+    DWORD dwErrorOffset;
+} D3DNTHAL_DRAWPRIMITIVES2DATA;
+typedef struct {
+    ULONG_PTR dwhContext;
+    DWORD dwFlags, dwFillColor, depthBits, dwFillStencil;
+    RECT *lpRects;
+    DWORD dwNumRects;
+    HRESULT ddrval;
+} D3DNTHAL_CLEAR2DATA;
+typedef struct {
+    ULONG_PTR dwhContext;
+    DWORD dwFlags, dwReserved, dwNumPasses;
+    HRESULT ddrval;
+} D3DNTHAL_VALIDATETEXTURESTAGESTATEDATA;
+typedef struct {
+    DWORD dwSize, dwFlags;
+    DWORD (APIENTRY *Clear2)(D3DNTHAL_CLEAR2DATA *);
+    PVOID reserved;
+    DWORD (APIENTRY *ValidateTextureStageState)(D3DNTHAL_VALIDATETEXTURESTAGESTATEDATA *);
+    DWORD (APIENTRY *DrawPrimitives2)(D3DNTHAL_DRAWPRIMITIVES2DATA *);
+} D3DNTHAL_CALLBACKS3;
+
+/* NT GetDriverInfo2. The caller provides an in/out buffer, never a pointer
+ * to additional memory in dwReserved. These requests share the stereo GUID. */
+typedef struct {
+    DWORD dwReserved, dwMagic, dwType, dwExpectedSize;
+} DDNT_GETDRIVERINFO2DATA;
+typedef struct {
+    DDNT_GETDRIVERINFO2DATA gdi2;
+    DWORD dwFormatCount, dwReserved;
+} DDNT_GETFORMATCOUNTDATA;
+typedef struct {
+    DDNT_GETDRIVERINFO2DATA gdi2;
+    DWORD dwFormatIndex;
+    DDPIXELFORMAT format;
+} DDNT_GETFORMATDATA;
+typedef struct {
+    DDNT_GETDRIVERINFO2DATA gdi2;
+    DWORD dwDXVersion, dwReserved;
+} DDNT_DXVERSION;

@@ -1,7 +1,7 @@
 #ifndef J19_DP2_H
 #define J19_DP2_H
 
-/* Offline DP2 subset. No DDI callbacks, driver registration or GPU work. */
+/* XP DP2 subset. Pure decoding with no DDI pointers or GPU access. */
 #include <limits.h>
 #if CHAR_BIT != 8 || UINT_MAX != 0xffffffffu
 #error Requires 8-bit bytes and 32-bit unsigned int.
@@ -57,22 +57,39 @@ int j19_dp2_decode(const unsigned char *commands, j19_u32 command_bytes,
 #define J19_HAS_ZFUNC             0x08u
 #define J19_HAS_ALPHABLENDENABLE  0x10u
 #define J19_HAS_COLORWRITEENABLE  0x20u
+#define J19_HAS_SRCBLEND          0x40u
+#define J19_HAS_DESTBLEND         0x80u
+#define J19_HAS_BLENDOP          0x100u
 #define J19_EDGE_ALL              0x700u
 
 typedef struct j19_dp2_extra {
     j19_u32 known; /* Independent of j19_dp2_state.known. */
     j19_u32 fillmode, shademode, zwriteenable, zfunc, alphablendenable, colorwriteenable;
+    j19_u32 srcblend, destblend, blendop;
 } j19_dp2_extra;
 
 typedef struct j19_dp2_rect {
     j19_u32 left, top, right, bottom; /* half open */
 } j19_dp2_rect;
 
+#define J19_HAS_WORLD      0x01u
+#define J19_HAS_VIEW       0x02u
+#define J19_HAS_PROJECTION 0x04u
+
+typedef struct j19_dp2_transforms {
+    /* Bit set only for an explicit SETTRANSFORM. Each initial matrix is
+     * identity. D3DMATRIX row-major IEEE-754 binary32 bits, no FP access. */
+    j19_u32 known;
+    j19_u32 world[16], view[16], projection[16];
+} j19_dp2_transforms;
+
 typedef struct j19_dp2_context {
     j19_u32 width, height, stream_stride;
+    j19_u32 shader_fvf; /* 0 = supplied by caller, UINT_MAX = explicitly unbound */
     j19_dp2_rect viewport;
     j19_dp2_state state;
     j19_dp2_extra extra;
+    j19_dp2_transforms transforms;
 } j19_dp2_context;
 
 typedef struct j19_dp2_draw {
@@ -81,6 +98,7 @@ typedef struct j19_dp2_draw {
     j19_dp2_rect viewport;
     j19_u32 vertex_offsets[3]; /* source byte offsets */
     j19_u32 edge_flags;        /* D3DTRIFLAG_EDGEENABLE1/2/3 */
+    j19_dp2_transforms transforms; /* independent snapshot, vertices unchanged */
 } j19_dp2_draw;
 
 typedef struct j19_dp2_clear {
@@ -98,7 +116,8 @@ typedef struct j19_dp2_event {
 } j19_dp2_event;
 
 /* Initialize once per logical context. Render target sizes are trusted inputs.
- * Initial viewport = target. Initial state unknown. No vertex data is held. */
+ * Initial viewport = target, transforms = identity, other state unknown.
+ * No vertex data is held. */
 int j19_dp2_init(j19_dp2_context *ctx, j19_u32 width, j19_u32 height);
 
 /* Same input contract as j19_dp2_decode. Use a private, initialized context,

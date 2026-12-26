@@ -1,0 +1,33 @@
+#pragma once
+#include "j19_hal.h"
+#include "../gen7pipe/j19_pipe.h"
+
+/* One serialized adapter. A backend provides this separately allocated
+ * private scratch; never allocate the submission on an XP kernel stack. */
+enum { J19_COMMANDS=1, J19_VERTICES=2, J19_UM_VERTICES=3, J19_CLEAR_RECTS=4 };
+typedef struct {
+    unsigned kind;
+    j19_batch batch; /* RCS only */
+    j19_job job;
+} j19_plan;
+typedef struct j19_render {
+    /* Resolve a token to a trusted immutable copy. Never use it as an address.
+     * All returned copies must stay stable until the callback returns. */
+    const unsigned char *(*capture)(j19_device *,unsigned,const void *,unsigned,unsigned);
+    /* Allocate read-only, distinct, bound and pinned state pages. */
+    BOOL (*acquire)(j19_device *,j19_gtt_handle *);
+    void (*release)(j19_device *,j19_gtt_handle);
+    /* Materialize every batch before the first tail write. Never post here. */
+    HRESULT (*prepare)(j19_device *,j19_surface *,const j19_plan *,unsigned);
+    unsigned mode, urb_kb, count, pages;
+    j19_context contexts[J19_CONTEXTS];
+    j19_gtt_handle state[J19_EVENTS];
+    j19_dp2_event events[J19_EVENTS];
+    j19_plan plan[J19_EVENTS];
+} j19_render;
+
+BOOL j19_d3d_available(j19_device *);
+BOOL j19_d3d_attach(j19_device *);
+void j19_d3d_detach(j19_device *);
+void j19_d3d_info(DD_HALINFO *);
+void j19_d3d_retire(j19_device *);

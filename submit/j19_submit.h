@@ -18,6 +18,11 @@ typedef struct {
     j19_word head, tail; /* DWORD indices */
     j19_word sent, completed, epoch, fault;
     j19_word ring[J19_RING_WORDS];
+    j19_blt_surface source;
+    j19_word source_bound;
+    /* Private operation kind at each possible QWord-aligned job start.
+     * Keep same-surface and distinct-surface copies separate on replay. */
+    unsigned char jobs[J19_RING_WORDS / 2u];
 } j19_queue;
 
 /* Return J19_Q_OK on success. All addresses are synthetic GPU offsets.
@@ -28,11 +33,22 @@ int j19_submit_fill(j19_queue *q, j19_blt_rect dst, j19_word color,
                     j19_word now_ms, j19_fence *out);
 int j19_submit_copy(j19_queue *q, j19_blt_rect dst, j19_word sx, j19_word sy,
                     j19_word now_ms, j19_fence *out);
+/* Bind a distinct same-format source by value only when idle. Any queued
+ * work returns PENDING. Recover drops the source as well as pending work. */
+int j19_submit_set_source(j19_queue *q, const j19_blt_surface *source);
+int j19_submit_transfer(j19_queue *q, j19_blt_rect dst, j19_word sx, j19_word sy,
+                        j19_word now_ms, j19_fence *out);
 int j19_submit_poll(j19_queue *q, j19_fence fence, j19_word now_ms);
 /* Execute at most one entry into private CPU scratch. pitch * height bytes
  * must fit in pixel_bytes. Never pass video memory or a user address. */
 int j19_submit_step(j19_queue *q, j19_word now_ms, j19_word *pixels,
                     j19_word pixel_bytes);
+/* Disjoint private buffers. RGB565 uses two little-endian bytes per pixel.
+ * Missing/short/overlapping buffers return BAD without consuming work.
+ * The existing step() can run fills and self copies, never transfers. */
+int j19_submit_step_pair(j19_queue *q, j19_word now_ms,
+                         j19_word *dst_pixels, j19_word dst_bytes,
+                         const j19_word *src_pixels, j19_word src_bytes);
 /* Drop every pending entry and invalidate all fences. No hardware reset. */
 int j19_submit_recover(j19_queue *q);
 #endif

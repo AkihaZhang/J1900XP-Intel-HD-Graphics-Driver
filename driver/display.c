@@ -4,8 +4,10 @@
 #include <winddi.h>
 #include <winioctl.h>
 #include <ntddvdeo.h>
+#include "../hal/j19_hal.h"
 
 typedef struct {
+    j19_link link; /* first member, unbound in this build */
     HANDLE port;
     HDEV dev;
     HPALETTE pal;
@@ -121,6 +123,7 @@ BOOL APIENTRY DrvAssertMode(DHPDEV handle, BOOL on) {
     Screen *s=(Screen*)handle;
     VIDEO_MODE v;
     v.RequestedMode=s->mode.ModeIndex|VIDEO_MODE_MAP_MEM_LINEAR;
+    DrvDisableDirectDraw(handle);
     s->active=FALSE;
     if (on) {
         s->active=request(s->port,IOCTL_VIDEO_SET_CURRENT_MODE,&v,sizeof v,NULL,0);
@@ -130,6 +133,7 @@ BOOL APIENTRY DrvAssertMode(DHPDEV handle, BOOL on) {
 }
 VOID APIENTRY DrvDisableSurface(DHPDEV handle) {
     Screen *s=(Screen*)handle;
+    DrvDisableDirectDraw(handle);
     s->active=FALSE;
     if (s->screen) { EngDeleteSurface(s->screen); s->screen=NULL; }
     if (s->map.RequestedVirtualAddress &&
@@ -167,7 +171,8 @@ VOID APIENTRY DrvDisableDriver(VOID) {}
 static DRVFN table[]={
     ENTRY(DrvEnablePDEV), ENTRY(DrvCompletePDEV), ENTRY(DrvDisablePDEV),
     ENTRY(DrvEnableSurface), ENTRY(DrvDisableSurface), ENTRY(DrvAssertMode),
-    ENTRY(DrvDisableDriver), ENTRY(DrvGetModes), ENTRY(DrvBitBlt), ENTRY(DrvCopyBits)
+    ENTRY(DrvDisableDriver), ENTRY(DrvGetModes), ENTRY(DrvBitBlt), ENTRY(DrvCopyBits),
+    ENTRY(DrvGetDirectDrawInfo), ENTRY(DrvEnableDirectDraw), ENTRY(DrvDisableDirectDraw)
 };
 BOOL APIENTRY DrvEnableDriver(ULONG engine, ULONG bytes, DRVENABLEDATA *d) {
     if (engine<DDI_DRIVER_VERSION_NT5 || !d || bytes<sizeof *d) return FALSE;

@@ -57,6 +57,24 @@ print('Target XP SP'+sp+' x86, NTDDI_VERSION=0x05010'+sp+'00',flush=True)
 common = '-std=c11 -Os -D_WIN32_WINNT=0x0501 -march=i686 -ffreestanding -fno-stack-protector -Wall -Wextra -Werror'.split()
 common += ['-DWINVER=0x0501', '-DNTDDI_VERSION=0x05010'+sp+'00']
 kernel = common + '-Idriver/inc -D_X86_=1 -mno-sse -mno-mmx -mno-stack-arg-probe -fno-builtin -fno-unwind-tables -fno-asynchronous-unwind-tables'.split()
+for src in ['dp2/j19_dp2.c','gen7/j19_blt.c','gen7draw/j19_draw.c',
+            'gtt/j19_gtt.c','submit/j19_submit.c','gen7draw/j19_target.c','ddraw/j19_dd.c','gen7pipe/j19_pipe.c']:
+    obj = out/(Path(src).stem+'.o')
+    run(cc,*kernel,'-c',src,'-o',obj)
+    refs=subprocess.check_output([tools/'llvm-nm','--undefined-only',obj],text=True)
+    expected={'_j19_blt_copy','_j19_blt_fill','_j19_blt_transfer'} if src.startswith('submit/') else set()
+    if src.endswith('/j19_target.c'): expected={'_j19_gtt_describe'}
+    if src.startswith('gen7pipe/'): expected={'_j19_draw_encode','_j19_gtt_describe','_j19_target_encode'}
+    if src.startswith('ddraw/'):
+        expected={'_j19_gtt_describe','_j19_blt_fill','_j19_blt_copy','_j19_blt_transfer'}
+    assert {line.split()[-1] for line in refs.splitlines()} == expected, refs
+    print(obj, 'offline module, checked references')
+
+hal_objects=[out/(n+'.o') for n in ('j19_gtt','j19_blt','j19_dd','j19_dp2','j19_draw','j19_target','j19_pipe')]
+for src in ['hal/abi.c','hal/j19_hal.c','hal/j19_d3d.c','engine/j19_engine.c','engine/j19_flow.c']:
+    obj=out/(Path(src).stem+'.o')
+    run(cc,*kernel,'-Wframe-larger-than=1536','-c',src,'-o',obj)
+    hal_objects.append(obj)
 for unit, name, entry, lib in [('mini','j19mp.sys','DriverEntry@8','videoprt'),
                                 ('display','j19disp.dll','DrvEnableDriver@12','win32k')]:
     mp = unit == 'mini'
@@ -68,7 +86,7 @@ for unit, name, entry, lib in [('mini','j19mp.sys','DriverEntry@8','videoprt'),
     run(tools/'lld-link','/dll',*(['/driver'] if mp else ['/export:DrvEnableDriver=_DrvEnableDriver@12']),'/subsystem:native,5.01',
         '/osversion:5.1','/machine:x86','/nodefaultlib','/entry:'+entry,'/release',
         '/base:0x10000' if mp else '/base:0x100000','/timestamp:0','/out:'+str(out/name),
-        obj,res,libs/('lib'+lib+'.a'))
+        obj,res,*([] if mp else hal_objects),libs/('lib'+lib+'.a'))
     finish(out/name,True)
 (out/'j19.inf').write_bytes(Path('driver/j19.inf').read_text().replace('\n','\r\n').encode('ascii'))
 for unit, sub, dlls in [('probe/j19probe','windows',['setupapi','advapi32','ole32','oleaut32','wbemuuid']),
@@ -78,18 +96,6 @@ for unit, sub, dlls in [('probe/j19probe','windows',['setupapi','advapi32','ole3
         '-Wl,--major-os-version,5,--minor-os-version,1',unit+'.c','-o',target,
         '-lkernel32','-luser32',*['-l'+lib for lib in dlls])
     finish(target,False)
-for src in ['dp2/j19_dp2.c','gen7/j19_blt.c','gen7draw/j19_draw.c',
-            'gtt/j19_gtt.c','submit/j19_submit.c','gen7draw/j19_target.c','ddraw/j19_dd.c']:
-    obj = out/(Path(src).stem+'.o')
-    run(cc,*kernel,'-c',src,'-o',obj)
-    refs=subprocess.check_output([tools/'llvm-nm','--undefined-only',obj],text=True)
-    expected={'_j19_blt_copy','_j19_blt_fill'} if src.startswith('submit/') else set()
-    if src.endswith('/j19_target.c'): expected={'_j19_gtt_describe'}
-    if src.startswith('ddraw/'):
-        expected={'_j19_gtt_describe','_j19_blt_fill','_j19_blt_copy','_j19_blt_transfer'}
-    assert {line.split()[-1] for line in refs.splitlines()} == expected, refs
-    print(obj, 'offline module, checked references')
-
 os.environ['LLVM_BIN']=str(tools)
 run('sh','vbecheck/build.sh')
 (out/'j19vbe.com').write_bytes(Path('vbecheck/j19vbe.com').read_bytes())
@@ -108,4 +114,13 @@ run(tools/'lld-link','/dll','/subsystem:native,5.01','/machine:x86','/nodefaultl
     '/entry:encode_dd@24','/release','/base:0x180000','/timestamp:0','/out:build/trace_dd.pe',
     *[out/(name+'.o') for name in ('trace_dd','j19_gtt','j19_blt','j19_dd')])
 with pefile.PE(str(out/'trace_dd.pe')) as test:
+    assert not hasattr(test,'DIRECTORY_ENTRY_IMPORT')
+
+# Exercise the same x86 HAL objects. Only this fixture owns synthetic memory
+# and links the CPU queue. There is no fixture entry in the product DLL.
+run(cc,*kernel,'-Wframe-larger-than=1536','-c','tests/hal.c','-o',out/'hal_fixture.o')
+run(tools/'lld-link','/dll','/subsystem:native,5.01','/machine:x86','/nodefaultlib',
+    '/entry:fixture@12','/release','/base:0x300000','/timestamp:0','/out:build/hal.pe',
+    out/'hal_fixture.o',out/'j19_submit.o',*hal_objects)
+with pefile.PE(str(out/'hal.pe')) as test:
     assert not hasattr(test,'DIRECTORY_ENTRY_IMPORT')

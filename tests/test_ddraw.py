@@ -131,3 +131,67 @@ with pefile.PE(str(BIN/'j19dd7.exe')) as pe:
         if case in ('bad_pitch','bad_pixel','unlock'): assert mock.calls.count('Unlock')==1
         if case in ('busy','busylock'): assert mock.calls.count('Sleep')==100
 print('PASS: J19DD7 x86, %d mocked hardware-only API scenarios, no GPU'%len(cases))
+
+# Translate a DD7 client's requests into NT callbacks. The XP runtime is
+# modeled here; the DDI functions and validation are actual x86 objects.
+from test_hal import Hal, obj as surf, INFO
+
+class DriverDD(DDTest):
+    def __init__(self,pe,case):
+        super().__init__(pe,case)
+        self.hal=Hal(self.bpp)
+    def d3d(self,name,obj,*a):
+        h=self.hal
+        idx=int(obj==TARGET)
+        def rect(p):
+            return struct.unpack('<4i',self.uc.mem_read(p,16)) if p else (0,0,64,64)
+        if name=="GetCaps":
+            self.put(a[0]+4,h.get(INFO+84)[0])
+            return 0
+        if name=="CreateSurface":
+            _,flags,height,width=struct.unpack('<4I',self.uc.mem_read(a[0],16))
+            caps,=struct.unpack('<I',self.uc.mem_read(a[0]+104,4))
+            assert flags==7 and not h.can(width,height,caps)
+            assert not h.create(len(self.buffers),width,height,caps)
+        if name=="Desc":
+            g=surf(idx)+64
+            self.put(a[0]+8,*h.get(g+24,2))
+            self.uc.mem_write(a[0]+72,bytes(h.uc.mem_read(g+36,32)))
+            self.put(a[0]+104,h.get(surf(idx)+8)[0])
+            return 0
+        if name=="Blt":
+            to=rect(a[0])
+            if a[1]:
+                assert a[1]==DEVICE and a[3]==0x8000000
+                hr=h.blt(idx,to,0,rect(a[2]))
+            else:
+                assert a[3]==0x8000400
+                color,=struct.unpack('<I',self.uc.mem_read(a[4]+80,4))
+                hr=h.blt(idx,to,color=color)
+            assert not hr and h.status(idx)==BUSY
+            assert not h.step() and h.status(idx)==0
+            # Also run the independent packet decoder from DDTest for comparison.
+        if name=="Lock":
+            hr,p=h.lock(idx,flags=a[2])
+            assert not hr
+            pitch=h.get(surf(idx)+76)[0]
+            data=bytes(h.uc.mem_read(p,pitch*64))
+            reference=struct.pack('<4096'+('H' if self.bpp==2 else 'I'),*self.buffers[obj])
+            assert data==reference
+            self.put(a[1]+4,8,64,64,pitch)
+            self.put(a[1]+36,PIXELS)
+            self.uc.mem_write(PIXELS,data)
+            return 0
+        if name=="Unlock": assert not h.unlock(idx)
+        if name=="Release" and obj!=API: assert not h.destroy(idx)
+        return super().d3d(name,obj,*a)
+
+with pefile.PE(str(BIN/'j19dd7.exe')) as pe:
+    for case in ('xp_sp2','pass','rgb565'):
+        client=DriverDD(pe,case)
+        client.uc.emu_start(client.entry,0,timeout=5000000,count=2000000)
+        assert client.exit_code==0 and not client.live
+        assert b'dd7_readback=PASS' in client.report
+        assert client.hal.stats()[:3]==(0,0,client.calls.count('Blt'))
+        client.hal.close()
+print('PASS: x86 DD7 EXE -> modeled runtime -> x86 HAL -> CPU queue -> full readback (no GPU)')
