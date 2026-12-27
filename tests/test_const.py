@@ -67,6 +67,21 @@ class Constants(unittest.TestCase):
         for invalid in (define(body,32,BASE),blob((output(C0+32),))):
             assert d.textured(c,make(3,invalid))==(UNPARSED,4)
         d.close()
+    def test_ternary_constants(self):
+        d,c=setup()
+        reg=C0+31
+        code=(alu(4,0,V,0,addend=(reg,'yzxw',True)),
+              alu(18,0,(C0,'xxxx',False),0,True,15,(C0,'zxyw',True)),output(0))
+        cmd=TSTART+BIND+constants(0,BASE)+constants(31,BIAS)+make(1,blob(code))+use(1)+TTRI
+        assert d.textured(c,cmd)==(0,0)
+        check(d.plan(0)[0],code,constants={C0:BASE,reg:BIAS})
+        assert not d.step()
+        # The third source is the sole reference to c31. A uniform update
+        # must affect the next snapshot even if sources 0 and 1 do not change.
+        assert d.textured(c,constants(31,NEXT)+TTRI)==(0,0)
+        check(d.plan(0)[0],code,constants={C0:BASE,reg:NEXT})
+        d.close()
+
     def test_swizzled_constants(self):
         d,c=setup()
         # One shader aliases two different temporary names. The second

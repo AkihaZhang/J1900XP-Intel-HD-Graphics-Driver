@@ -60,6 +60,10 @@ int main(void)
     bad=*code; bad.alu[2].dst=12; CHECK(!j19_ps_valid(&bad));
     bad=*code; bad.count=J19_PS_ALUS+1; CHECK(!j19_ps_valid(&bad));
     bad=*code; bad.alu[3].op|=J19_PS_SAT; CHECK(!j19_ps_valid(&bad));
+    bad=*code; bad.alu[0].c=1; CHECK(!j19_ps_valid(&bad));
+    bad=*code; bad.alu[0].third=0xe4; CHECK(!j19_ps_valid(&bad));
+    bad=*code; bad.alu[0].op=J19_PS_MAD; bad.alu[0].c=255; CHECK(!j19_ps_valid(&bad));
+    bad=*code; bad.alu[0].op=J19_PS_LRP; bad.alu[0].third=0x90; CHECK(!j19_ps_valid(&bad));
     bad=*code; bad.alu[0].neg=4; CHECK(!j19_ps_valid(&bad));
     bad=*code; bad.alu[3].neg=1; CHECK(!j19_ps_valid(&bad));
     bad=*code; bad.alu[3].lhs=0x55; CHECK(!j19_ps_valid(&bad));

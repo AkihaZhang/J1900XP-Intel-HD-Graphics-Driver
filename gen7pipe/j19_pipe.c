@@ -22,7 +22,7 @@ static void words(U *dst,const U *source,U n)
 /* A maximum of seven input instructions, 36 SIMD8 ALUs, one send.
  * The validated IR selects a template, GRF numbers and finite immediates.
  * g12..15 are v0, g16..63 are r0..11, g64..79 are constants,
- * g80..111 are renamed inputs, g112..113 reduce dots, g124..127 hold oC0. */
+ * g80..111 are renamed inputs, g112..113 hold intermediates, g124..127 hold oC0. */
 _Static_assert(J19_PS+(7+J19_PS_EU_BUDGET+1)*16<=J19_TEXTURE && sizeof ps_alu==8*16 &&
                sizeof ps_imm==16 && 64+4*J19_PS_UNIFORMS<=80 &&
                80+4*(J19_PS_ALUS-1)<=112 && J19_PS_CONSTANTS<=32,
@@ -69,7 +69,8 @@ static void emit_ps(U *p,const j19_dp2_draw *d)
         const j19_ps_alu *a=ps->alu+i;
         U op=a->op&127;
         U index=op==J19_PS_MOV?0:op==J19_PS_ADD?1:op==J19_PS_SUB?2:3;
-        U dot=j19_ps_dot(op);
+        U dot=j19_ps_dot(op),triple=op==J19_PS_MAD || op==J19_PS_LRP;
+        if (triple) index=1; /* final addition alone can saturate */
         if (dot) {
             /* SIMD8 lanes are pixels, not XYZW components. Accumulate
              * without saturation, then broadcast the final scalar only. */
@@ -87,14 +88,25 @@ static void emit_ps(U *p,const j19_dp2_draw *d)
          * source is also written, keep its original four GRFs live for
          * every read. Only the following operation sees the new vector. */
         if ((a->a==a->dst && a->lhs!=J19_XYZW) ||
-            (op!=J19_PS_MOV && a->b==a->dst && a->rhs!=J19_XYZW)) {
+            (op!=J19_PS_MOV && a->b==a->dst && a->rhs!=J19_XYZW) ||
+            (triple && a->c==a->dst && a->third!=J19_XYZW)) {
             dest=next; next+=4;
         }
         for (U c=0;c<4;c++) {
             if (!(a->write&(1u<<c))) continue;
             U x=dot?112:ps_reg(a->a,mask,bank,(a->lhs>>(c*2))&3);
             U y=dot || op==J19_PS_MOV?0:ps_reg(a->b,mask,bank,(a->rhs>>(c*2))&3);
-            p=ps_math(p,index,dest+c,x,y,dot?0:a->neg);
+            if (triple) {
+                U z=ps_reg(a->c,mask,bank,(a->third>>(c*2))&3);
+                /* MAD = x*y + z. LRP = x*(y-z) + z. The first sources
+                 * may be independently negated. Do not clamp the product. */
+                if (op==J19_PS_LRP) {
+                    p=ps_math(p,2,112,y,z,a->neg>>1);
+                    y=112;
+                }
+                p=ps_math(p,3,113,x,y,op==J19_PS_LRP?(a->neg&1):a->neg);
+                p=ps_math(p,index,dest+c,113,z,(a->neg>>1)&2);
+            } else p=ps_math(p,index,dest+c,x,y,dot?0:a->neg);
         }
         /* Commit the written components together after reading all inputs.
          * Other components keep their previous physical GRFs. */

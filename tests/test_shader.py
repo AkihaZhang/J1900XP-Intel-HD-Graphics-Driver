@@ -14,9 +14,9 @@ OUT=13
 DEFV=(0x0200001f,0x80000000,0x900f0000)
 TEXLD=(0x0200001f,0x80000000,0xb0030000,0x0200001f,0x90000000,0xa00f0800,
        0x03000042,0x800f0000,0xb0e40000,0xa0e40800)
-# (operation,destination,first source,optional second source,saturate,write mask)
-def alu(opcode,dst,a,b=None,sat=False,mask=15):
-    return opcode,dst,a,b,sat,mask
+# (operation,destination,first source,optional second/third sources,saturate,write mask)
+def alu(opcode,dst,a,b=None,sat=False,mask=15,addend=None):
+    return opcode,dst,a,b,addend,sat,mask
 
 def read(r):
     return r if isinstance(r,tuple) else (r,'xyzw',False)
@@ -31,10 +31,10 @@ def blob(code,sample=True):
         r,channels,neg=read(r)
         reg=0xa0000000+r-16 if r>=16 else 0x90000000 if r==V else 0x80000000+r
         return reg|(int(neg)<<24)|sum('xyzw'.index(ch)<<(16+i*2) for i,ch in enumerate(channels))
-    for cmd,dst,a,b,sat,mask in code:
+    for cmd,dst,a,b,third,sat,mask in code:
         target=0x80000000+(mask<<16)+(0x800 if dst==OUT else dst)+(sat<<20)
-        tokens.extend([cmd+((2 if b is None else 3)<<24),target,source(a)])
-        if b is not None: tokens.append(source(b))
+        args=[source(t) for t in (a,b,third) if t is not None]
+        tokens.extend([cmd+((1+len(args))<<24),target,*args])
     return tuple(tokens+[0xffff])
 
 def make(h,tokens):
@@ -44,7 +44,7 @@ def drop(h): return op(55,1,h)
 
 def oracle(code,color,texel,constants):
     temps={V:color,0:texel,**constants}
-    for cmd,dst,a,b,sat,mask in code:
+    for cmd,dst,a,b,third,sat,mask in code:
         vec=list(temps.get(dst,[None]*4))
         for i in range(4):
             if not mask&(1<<i): continue
@@ -59,7 +59,9 @@ def oracle(code,color,texel,constants):
                 x=value(a)
                 if cmd!=1:
                     y=value(b)
-                    x={2:x+y,3:x-y,5:x*y}[cmd]
+                    if cmd==4: x=x*y+value(third)
+                    elif cmd==18: x=x*y+(1-x)*value(third)
+                    else: x={2:x+y,3:x-y,5:x*y}[cmd]
             vec[i]=max(0.,min(x,1.)) if sat else x
         temps[dst]=vec
     return tuple(temps[OUT])
@@ -110,18 +112,18 @@ def assemble(code,sample,constants):
     bases={**{i:16+4*i for i in range(12)},V:12,OUT:124,**uniforms}
     regs={i:[base+c for c in range(4)] for i,base in bases.items()}
     spare=80
-    for cmd,dst,a,b,sat,mask in code:
-        operands=[read(a)]+([] if b is None else [read(b)])
+    for cmd,dst,a,b,third,sat,mask in code:
+        operands=[read(t) for t in (a,b,third) if t is not None]
         target=bases[dst]
         if any(src==dst and sw!='xyzw' for src,sw,_ in operands):
             target=spare
             spare+=4
+        def arg(j,c,flip=False):
+            src,sw,neg=operands[j]
+            sign='-' if neg^flip else ''
+            return ' '+sign+'g%d<8,8,1>F'%regs[src]['xyzw'.index(sw[c])]
         def source(c):
-            result=''
-            for j,(src,sw,neg) in enumerate(operands):
-                sign='-' if neg^(j==1 and cmd==3) else ''
-                result+=' '+sign+'g%d<8,8,1>F'%regs[src]['xyzw'.index(sw[c])]
-            return result
+            return ''.join(arg(j,c,j==1 and cmd==3) for j in range(len(operands)))
         dot=cmd in (8,9)
         if dot:
             for c in range(cmd-5):
@@ -129,6 +131,14 @@ def assemble(code,sample,constants):
                 if c: text+='add(8) g112<1>F g112<8,8,1>F g113<8,8,1>F { align1 1Q };\n'
         for c in range(4):
             if not mask&(1<<c): continue
+            if cmd in (4,18):
+                if cmd==18:
+                    text+='add(8) g112<1>F'+arg(1,c)+arg(2,c,True)+' { align1 1Q };\n'
+                factor=arg(1,c) if cmd==4 else ' g112<8,8,1>F'
+                text+='mul(8) g113<1>F'+arg(0,c)+factor+' { align1 1Q };\n'
+                text+=('add.sat' if sat else 'add')+'(8) g%d<1>F g113<8,8,1>F'%(target+c)
+                text+=arg(2,c)+' { align1 1Q };\n'
+                continue
             name={1:'mov',2:'add',3:'add',5:'mul',8:'mov',9:'mov'}[cmd]+('.sat' if sat else '')
             text+=name+'(8) g%d<1>F'%(target+c)
             text+=' g112<8,8,1>F' if dot else source(c)
@@ -144,7 +154,7 @@ def assemble(code,sample,constants):
 def check(page,code,sample=True,constants=None):
     constants=constants or {}
     start=0x440
-    end=start+16*((7 if sample else 4)+sum(x[-1].bit_count()+{8:5,9:7}.get(x[0],0) for x in code)+4*len(constants)+1)
+    end=start+16*((7 if sample else 4)+sum(x[-1].bit_count()*{4:2,18:3}.get(x[0],1)+{8:5,9:7}.get(x[0],0) for x in code)+4*len(constants)+1)
     limit=0x600 if end<=0x600 else 0x700
     assert end<=limit and not any(page[end:limit])
     program=bytes(page[start:end])
@@ -290,6 +300,41 @@ class Shaders(unittest.TestCase):
                         (alu(1,11,V,mask=7),alu(8,0,(11,'wzyx',False),V,mask=1),output(0)),
                         (alu(9,0,0,V),alu(9,0,V,0),alu(9,0,V,0),output(0))):
             assert d.textured(c,make(2,blob(invalid)))==(UNPARSED,4)
+        d.close()
+
+    def test_ternary(self):
+        d,c=setup(D3D)
+        for k in (4,18):
+            cases=[]
+            for flags in range(8):
+                a=(0,'wwww',bool(flags&1))
+                b=(V,'yzxw',bool(flags&2))
+                third=(0,'wzyx',bool(flags&4))
+                cases.append((alu(k,0,a,b,bool(flags&1),flags+1,third),output(0)))
+                cases.append((alu(1,1,V),alu(1,2,(0,'zxyw',False)),
+                              alu(k,1,0,2,True,15,(1,'wzyx',bool(flags&4))),output(1)))
+            for i in range(0,len(cases),8):
+                group=cases[i:i+8]
+                cmd=TSTART+BIND+b''.join(make(1,blob(x))+use(1)+TTRI+use(0)+drop(1) for x in group)
+                assert d.textured(c,cmd)==(0,0)
+                for j,code in enumerate(group): check(d.plan(j)[0],code)
+                assert not d.step()
+            # Third register must be defined. c# has one port, two reads.
+            bad=[(alu(k,0,V,0,addend=8),output(0)),
+                 (alu(1,1,V,mask=7),alu(k,0,V,0,addend=1),output(0)),
+                 (alu(k,0,V,16,addend=17),output(0)),
+                 (alu(k,0,16,16,addend=16),output(0)),
+                 (alu(k,0,V,0),output(0)),
+                 (alu(k,0,0,V,addend=(0,'wxxy',False)),output(0))]
+            for code in bad: assert d.textured(c,make(1,blob(code)))==(UNPARSED,4)
+        # Four MADs + MOV fit exactly. Two LRP + MAD + MOV also fit.
+        m=alu(4,0,0,V,addend=V)
+        l=alu(18,0,0,V,addend=V)
+        for code in ((m,)*4+(output(0),),(l,l,m,output(0))):
+            assert d.textured(c,make(1,blob(code))+use(1)+TTRI+use(0)+drop(1))==(0,0)
+            check(d.plan(0)[0],code)
+            assert not d.step()
+        assert d.textured(c,make(1,blob((l,l,l,output(0)))))==(UNPARSED,4)
         d.close()
 
     def test_long(self):
