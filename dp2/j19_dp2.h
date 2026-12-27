@@ -247,7 +247,7 @@ typedef struct j19_dp2_draw {
     j19_dp2_transforms transforms; /* independent snapshot, vertices unchanged */
     j19_dp2_texture texture;
     j19_u32 vertex_mode,vs_values[16]; /* output order, independent of fixed-function WVP */
-    j19_u32 ps_values[J19_PS_ALUS-1][4]; /* referenced constants, ascending order */
+    j19_u32 ps_values[J19_PS_UNIFORMS][4]; /* referenced constants, ascending order */
     j19_ps pixel; /* immutable per-draw IR, zero count for fixed function */
     j19_u32 uv[3][2]; /* little-endian IEEE-754 bits, TEX1 only */
 } j19_dp2_draw;

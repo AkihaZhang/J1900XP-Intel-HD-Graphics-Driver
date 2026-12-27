@@ -90,10 +90,11 @@ class D3D(Hal):
         assert cmds[25] in ((0,) if screen else (0,2,6))
         assert cmds[27]==(base+0x201 if cmds[25] else 1)
         nv=cmds[-5]
-        off=0x600 if nv==3 else 0x800
+        off=0x600 if nv==3 and cmds[75]==base+0x600 else 0x800
+        if nv==3 and off==0x800: assert any(page[0x600:0x700])
         assert nv and nv%3==0 and stride*nv<=2048
         assert cmds[75:77]==(base+off,base+off+stride*nv-1)
-        assert not any(page[0x800 if nv==3 else off+nv*stride:])
+        assert not any(page[0x800 if off==0x600 else off+nv*stride:])
         assert cmds[32]==0x300 and cmds[66]==0x440
         assert self.get(job+20,2)==(0x18800000,base+4096)
         assert self.control(9,i)==1

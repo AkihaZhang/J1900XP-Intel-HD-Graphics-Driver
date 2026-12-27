@@ -5,8 +5,8 @@
 enum {
     J19_PS_MOV=1, J19_PS_ADD=2, J19_PS_SUB=3, J19_PS_MUL=5,
     J19_PS_DP3=8, J19_PS_DP4=9, J19_PS_SAT=128,
-    J19_PS_V0=12, J19_PS_OC0=13, J19_PS_C0=16, J19_PS_CONSTANTS=32, J19_PS_ALUS=5, J19_PS_LIMIT=8,
-    J19_PS_EU_BUDGET=20
+    J19_PS_V0=12, J19_PS_OC0=13, J19_PS_C0=16, J19_PS_CONSTANTS=32, J19_PS_ALUS=9, J19_PS_LIMIT=8,
+    J19_PS_UNIFORMS=4, J19_PS_EU_BUDGET=36
 };
 enum { J19_XYZW=0xe4 };
 typedef struct {
@@ -57,7 +57,7 @@ static inline unsigned j19_ps_dot(unsigned op)
 }
 /* Check again at emission, independently of handle lookup. Every source component
  * must be defined before use. The texture prologue loads r0, if present. */
-static inline int j19_ps_valid(const j19_ps *p)
+static inline unsigned j19_ps_size(const j19_ps *p)
 {
     if (!p->count || p->count>J19_PS_ALUS || p->sample>1 || p->diffuse>1 ||
         p->defined>J19_PS_CONSTANTS || (p->defined && !j19_ps_finite(p->literal))) return 0;
@@ -91,6 +91,14 @@ static inline int j19_ps_valid(const j19_ps *p)
     }
     unsigned constants=0;
     for (unsigned mask=j19_ps_mask(p);mask;mask&=mask-1) ++constants;
-    return p->count+constants<=J19_PS_ALUS && instructions+4*constants<=J19_PS_EU_BUDGET;
+    instructions+=4*constants;
+    if (constants>J19_PS_UNIFORMS || p->count+constants>J19_PS_ALUS ||
+        instructions>J19_PS_EU_BUDGET) return 0;
+    /* Exact bytes including PLN, optional sample prologue and RT EOT. */
+    return (instructions+(p->sample?7:4)+1)*16;
+}
+static inline int j19_ps_valid(const j19_ps *p)
+{
+    return j19_ps_size(p)!=0;
 }
 int j19_ps_compile(const unsigned char *,unsigned,j19_ps *);

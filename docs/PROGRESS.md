@@ -1,4 +1,4 @@
-# J1900XP 开发存档 · 2026-12-27
+# J1900XP 开发存档 · 2026-12-28
 
 目标仍是让 Intel Valleyview 8086:0F31 在 Windows XP SP2 和 SP3 x86 上实际执行 DirectDraw 和 Direct3D 9 游戏负载。SP2 是最低基线。尚无 HP t628 或其他 0F31 实机结果。
 
@@ -41,7 +41,8 @@
 | `00dd39c` [0.4.0-alpha.1](https://github.com/AkihaZhang/J1900XP-Intel-HD-Graphics-Driver/releases/tag/v0.4.0-alpha.1) | 检测包增加着色器与缩放检查，开发包保留实验性 GDI 安装路径 |
 | `aee1463` [ps_2_0 源分量选择](../gen7pipe/README.md) | 八种源选择与独立取负，重排与原位写回共用临时寄存器时保留输入快照，交叉验证 64 种双源组合 |
 | `ecea82f` [ps_2_0 部分写入](../dp2/README.md) | 临时向量的 15 种非空写掩码，逐分量验证已赋值状态，检查部分覆盖、原位重排、未定义读取和失败回滚 |
-| [ps_2_0 点积](../gen7pipe/README.md) | DP3 与 DP4 转换为 SIMD8 乘加序列，逐像素累加、可选饱和和掩码写回，发射前验证指令容量 |
+| `08d8b2f` [ps_2_0 点积](../gen7pipe/README.md) | DP3 与 DP4 转换为 SIMD8 乘加序列，逐像素累加、可选饱和和掩码写回，发射前验证指令容量 |
+| [像素程序容量](../gen7pipe/README.md) | 在原有 4 KiB 状态页中容纳 36 条 SIMD8 算术指令，按实际程序长度选择顶点偏移，验证四个常量、单三角形及多三角形的布局 |
 
 ## 已做的离线核对
 

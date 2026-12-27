@@ -5,7 +5,7 @@ import os
 import subprocess
 import tempfile
 import unittest
-from test_d3dhal import (D3D, op, state, tss, TEX, TSTART, TTRI, TRI, STATES,
+from test_d3dhal import (D3D, op, state, tss, TEX, TSTART, TTRI, TRI, STATES, TVERTS,
                          UNPARSED, INVALID, NOMEM, PARAM, UNSUPPORTED)
 from test_owner import Board
 
@@ -80,7 +80,7 @@ def model(program,texels,colors,sample):
             assert op0==0x00600001 and a==0 and 64<=dst<80
             regs[dst]=unpack('<f',pack('<I',b))*8
             continue
-        assert 16<=dst<=63 or 80<=dst<=97 or 124<=dst<=127
+        assert 16<=dst<=63 or 80<=dst<=113 or 124<=dst<=127
         assert a&~0x4fe0==0x008d0000
         x=regs[(a>>5)&127]
         if a&0x4000: x=[-v for v in x]
@@ -125,13 +125,13 @@ def assemble(code,sample,constants):
         dot=cmd in (8,9)
         if dot:
             for c in range(cmd-5):
-                text+='mul(8) g%d<1>F'%(97 if c else 96)+source(c)+' { align1 1Q };\n'
-                if c: text+='add(8) g96<1>F g96<8,8,1>F g97<8,8,1>F { align1 1Q };\n'
+                text+='mul(8) g%d<1>F'%(113 if c else 112)+source(c)+' { align1 1Q };\n'
+                if c: text+='add(8) g112<1>F g112<8,8,1>F g113<8,8,1>F { align1 1Q };\n'
         for c in range(4):
             if not mask&(1<<c): continue
             name={1:'mov',2:'add',3:'add',5:'mul',8:'mov',9:'mov'}[cmd]+('.sat' if sat else '')
             text+=name+'(8) g%d<1>F'%(target+c)
-            text+=' g96<8,8,1>F' if dot else source(c)
+            text+=' g112<8,8,1>F' if dot else source(c)
             text+=' { align1 1Q };\n'
         regs[dst]=[target+c if mask&(1<<c) else old for c,old in enumerate(regs[dst])]
     text+=base[base.index('sendc(8)'):]
@@ -145,11 +145,13 @@ def check(page,code,sample=True,constants=None):
     constants=constants or {}
     start=0x440
     end=start+16*((7 if sample else 4)+sum(x[-1].bit_count()+{8:5,9:7}.get(x[0],0) for x in code)+4*len(constants)+1)
-    assert end<=0x600 and not any(page[end:0x600])
+    limit=0x600 if end<=0x600 else 0x700
+    assert end<=limit and not any(page[end:limit])
     program=bytes(page[start:end])
     ref=(Path(__file__).resolve().parents[1]/'build/texture.fixture').read_bytes()
     assert program[:(112 if sample else 64)]==ref[(start if sample else start+48):start+112]
     assert program[-16:]==ref[start+176:start+192]
+    if sample: assert unpack('<I',page[0x700:0x704])[0] in (0x23000000,0x23a40000)
     if os.environ.get('J19_MESA_TOOLS'): assert program==assemble(code,sample,constants)
     colors=[(i/8,(7-i)/8,.75,.25) for i in range(8)]
     texels=[(.625,.75,i/8,1.) for i in range(8)]
@@ -286,8 +288,41 @@ class Shaders(unittest.TestCase):
             assert not d.step()
         for invalid in ((alu(1,11,V,mask=7),alu(9,0,11,0,mask=1),output(0)),
                         (alu(1,11,V,mask=7),alu(8,0,(11,'wzyx',False),V,mask=1),output(0)),
-                        (alu(9,0,0,V,mask=3),alu(9,0,V,0,mask=8),output(0))):
+                        (alu(9,0,0,V),alu(9,0,V,0),alu(9,0,V,0),output(0))):
             assert d.textured(c,make(2,blob(invalid)))==(UNPARSED,4)
+        d.close()
+
+    def test_long(self):
+        d,c=setup()
+        rename=alu(1,0,(0,'wzyx',False))
+        short=(rename,)*4+(output(0),)
+        large=(rename,)*8+(output(0),)
+        # The first extra lane past 0x600, exact end at 0x700, and a
+        # single extra lane that must reject the transaction.
+        above=(rename,)*4+(alu(1,0,V,mask=1),output(0))
+        exact=(alu(9,0,0,V),alu(9,0,V,0),alu(9,0,V,0,mask=7),output(0))
+        too_big=exact[:2]+(alu(9,0,V,0),output(0))
+        for code,off in ((short,0x600),(above,0x800),(large,0x800),(exact,0x800)):
+            cmd=TSTART+BIND+make(1,blob(code))+use(1)+TTRI+use(0)+drop(1)
+            assert d.textured(c,cmd)==(0,0)
+            page,stream,base=d.plan(0)
+            check(page,code)
+            assert stream[75:77]==(base+off,base+off+71)
+            if code==short:
+                vertices=page[off:off+72]
+                sampler=page[0x700:0x780]
+            assert page[off:off+72]==vertices and page[0x700:0x780]==sampler
+            assert not d.step()
+        # A single draw with multiple triangles already uses the larger
+        # vertex slot. No shader/vertex overlap is permitted there either.
+        cmd=TSTART+BIND+make(1,blob(large))+use(1)+op(52,1,4,0,2)+use(0)+drop(1)
+        assert d.textured(c,cmd,TVERTS*2)==(0,0)
+        page,stream,base=d.plan(0)
+        assert stream[75:77]==(base+0x800,base+0x800+143) and page[0x800:0x890]==vertices*2
+        check(page,large)
+        assert not d.step()
+        assert d.textured(c,make(1,blob(too_big)))==(UNPARSED,4)
+        assert d.textured(c,use(1))==(UNPARSED,4)
         d.close()
 
     def test_lifetime(self):
@@ -323,7 +358,7 @@ class Shaders(unittest.TestCase):
         malformed=[(),base[:-1],base+(0xffff,),base[:1]+(0x7ffffffe,)+base[1:],
                    base[:4]+base[7:],blob((output(8),)),blob((alu(2,OUT,V,0),)),
                    blob((alu(1,OUT,0,sat=True),)),blob((output(0),)*2),
-                   blob((alu(1,0,V),)*5+(output(0),)),blob((output(V),),False)[:1]+(0xffff,)]
+                   blob((alu(1,0,V),)*9+(output(0),)),blob((output(V),),False)[:1]+(0xffff,)]
         for k,x in ((0,0xffff0300),(1,0x0300001f),(3,0x90070000),(6,0xb0030001),
                     (7,0x4200001f),(8,0xa0000000),(9,0xa00f0801),(10,0x03010042),
                     (11,0x80070000),(12,0xb0e40001),(13,0xa0e40801),(14,0x12000001),

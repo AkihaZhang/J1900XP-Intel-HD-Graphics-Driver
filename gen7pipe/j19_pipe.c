@@ -19,13 +19,13 @@ static void words(U *dst,const U *source,U n)
 {
     for (U i=0;i<n;i++) dst[i]=source[i];
 }
-/* A maximum of seven input instructions, twenty SIMD8 ALUs, one send.
+/* A maximum of seven input instructions, 36 SIMD8 ALUs, one send.
  * The validated IR selects a template, GRF numbers and finite immediates.
  * g12..15 are v0, g16..63 are r0..11, g64..79 are constants,
- * g80..95 are renamed inputs, g96..97 reduce dots, g124..127 hold oC0. */
-_Static_assert(J19_PS+(7+J19_PS_EU_BUDGET+1)*16<=J19_VB && sizeof ps_alu==8*16 &&
-               sizeof ps_imm==16 && 64+4*(J19_PS_ALUS-1)<=80 &&
-               80+4*(J19_PS_ALUS-1)<=96 && J19_PS_CONSTANTS<=32,
+ * g80..111 are renamed inputs, g112..113 reduce dots, g124..127 hold oC0. */
+_Static_assert(J19_PS+(7+J19_PS_EU_BUDGET+1)*16<=J19_TEXTURE && sizeof ps_alu==8*16 &&
+               sizeof ps_imm==16 && 64+4*J19_PS_UNIFORMS<=80 &&
+               80+4*(J19_PS_ALUS-1)<=112 && J19_PS_CONSTANTS<=32,
                "programmable PS bounds");
 static U ps_reg(U reg,U mask,const unsigned char *bank,U c)
 {
@@ -76,8 +76,8 @@ static void emit_ps(U *p,const j19_dp2_draw *d)
             for (U c=0;c<dot;c++) {
                 U x=ps_reg(a->a,mask,bank,(a->lhs>>(c*2))&3);
                 U y=ps_reg(a->b,mask,bank,(a->rhs>>(c*2))&3);
-                p=ps_math(p,3,c?97:96,x,y,a->neg);
-                if (c) p=ps_math(p,1,96,96,97,0);
+                p=ps_math(p,3,c?113:112,x,y,a->neg);
+                if (c) p=ps_math(p,1,112,112,113,0);
             }
             index=0;
         }
@@ -92,7 +92,7 @@ static void emit_ps(U *p,const j19_dp2_draw *d)
         }
         for (U c=0;c<4;c++) {
             if (!(a->write&(1u<<c))) continue;
-            U x=dot?96:ps_reg(a->a,mask,bank,(a->lhs>>(c*2))&3);
+            U x=dot?112:ps_reg(a->a,mask,bank,(a->lhs>>(c*2))&3);
             U y=dot || op==J19_PS_MOV?0:ps_reg(a->b,mask,bank,(a->rhs>>(c*2))&3);
             p=ps_math(p,index,dest+c,x,y,dot?0:a->neg);
         }
@@ -251,7 +251,13 @@ static int encode(const j19_gtt_arena *a,const j19_dd_surface *rt,
     vb.gpu_base=state.gpu_base; vb.mapped_bytes=state.mapped_bytes;
     U one=3*j19_fvf_stride(d->triangle.fvf);
     if (n*one>J19_GROUP_BYTES) return 0;
-    vb.gtt_bytes=state.gtt_bytes; vb.byte_offset=n>1?J19_GROUP_VB:J19_VB;
+    /* Long PS programs reuse the single-triangle slot up to, but never
+     * including, the texture descriptor. All vertices then live at 0x800.
+     * Keep the compact layout for short programs and fixed function. */
+    U ps_bytes=d->pixel.count?j19_ps_size(&d->pixel):0;
+    if ((d->pixel.count && !ps_bytes) || ps_bytes>J19_TEXTURE-J19_PS) return 0;
+    vb.gtt_bytes=state.gtt_bytes;
+    vb.byte_offset=n>1 || ps_bytes>J19_VB-J19_PS?J19_GROUP_VB:J19_VB;
     screen=j19_screen_space(d->triangle.fvf);
     if ((d->extra.known&J19_HAS_SCISSORTEST) &&
         !j19_scissor_valid(&d->extra.scissor,rt->width,rt->height)) return 0;

@@ -39,6 +39,20 @@ class Constants(unittest.TestCase):
         assert d.textured(c,both+TTRI)==(0,0)
         check(d.plan(0)[0],CODE,constants={C0:BASE,C7:BIAS})
         d.close()
+    def test_max_program(self):
+        d,c=setup()
+        # Four live constants and four temporary updates. The last byte
+        # of the final RT send is immediately before the texture state.
+        table={C0:BASE,C7:NEXT,C0+14:BIAS,C0+31:NEXT}
+        code=tuple(alu(2,0,(0,'wzyx',False),reg) for reg in reversed(table))+(output(0),)
+        cmd=TSTART+BIND+b''.join(constants(reg-C0,v) for reg,v in table.items())
+        cmd+=make(1,blob(code))+use(1)+TTRI
+        assert d.textured(c,cmd)==(0,0)
+        page,stream,base=d.plan(0)
+        assert stream[75]==base+0x800
+        check(page,code,constants=table)
+        d.close()
+
     def test_full_bank(self):
         d,c=setup()
         code=(alu(5,0,0,C0+31),alu(3,1,C0+27,0,True),output(1))
@@ -78,7 +92,7 @@ class Constants(unittest.TestCase):
                         (make(1,define(body,0,(0.,0.,float('nan'),1.))),UNPARSED),
                         (make(1,define(define(body,0,BASE),7,NEXT)),UNPARSED),
                         (make(1,blob((alu(5,0,C0,C7),output(0)))),UNPARSED),
-                        (make(1,blob((alu(1,1,V),)+CODE)),UNPARSED)):
+                        (make(1,blob((alu(1,1,V),)*5+CODE)),UNPARSED)):
             assert d.textured(c,prefix+bad)==(err,4+len(prefix)),bad.hex()
         assert d.textured(c,TTRI)==(0,0)
         check(d.plan(0)[0],CODE,constants={C0:ZERO,C7:BIAS})

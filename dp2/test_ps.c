@@ -53,11 +53,12 @@ int main(void)
     CHECK(!decode(cmd,end) && count==2 && !memcmp(ctx.shaders,fresh.shaders,sizeof ctx.shaders));
     const j19_ps *code=&out[0].data.draw.pixel;
     CHECK(code->count==4 && code->sample && code->diffuse && !out[1].data.draw.pixel.count);
+    CHECK(j19_ps_size(code)==384);
     CHECK(code->alu[0].dst==11 && code->alu[1].op==(J19_PS_SUB|J19_PS_SAT));
     j19_ps bad=*code;
     bad.alu[0].a=11; CHECK(!j19_ps_valid(&bad));
     bad=*code; bad.alu[2].dst=12; CHECK(!j19_ps_valid(&bad));
-    bad=*code; bad.count=6; CHECK(!j19_ps_valid(&bad));
+    bad=*code; bad.count=J19_PS_ALUS+1; CHECK(!j19_ps_valid(&bad));
     bad=*code; bad.alu[3].op|=J19_PS_SAT; CHECK(!j19_ps_valid(&bad));
     bad=*code; bad.alu[0].neg=4; CHECK(!j19_ps_valid(&bad));
     bad=*code; bad.alu[3].neg=1; CHECK(!j19_ps_valid(&bad));
