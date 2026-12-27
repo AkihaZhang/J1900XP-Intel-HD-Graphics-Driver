@@ -87,7 +87,8 @@ class D3D(Hal):
         stride=cmds[74]&0xfff
         assert stride in ((24,28) if count==92 else (16,20))
         screen=stride in (20,28)
-        assert cmds[25]==(0 if screen else 6) and cmds[27]==(1 if screen else base+0x201)
+        assert cmds[25] in ((0,) if screen else (0,2,6))
+        assert cmds[27]==(base+0x201 if cmds[25] else 1)
         nv=cmds[-5]
         off=0x600 if nv==3 else 0x800
         assert nv and nv%3==0 and stride*nv<=2048

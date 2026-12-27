@@ -107,3 +107,5 @@ typedef struct { DWORD dwStream,dwDivider; } D3DNTHAL_DP2SETSTREAMSOURCEFREQ;
 typedef struct { DWORD dwHandle; } D3DNTHAL_DP2PIXELSHADER;
 typedef struct { DWORD dwHandle,dwCodeSize; } D3DNTHAL_DP2CREATEPIXELSHADER;
 typedef struct { DWORD dwRegister,dwCount; } D3DNTHAL_DP2SETPIXELSHADERCONST;
+typedef struct { DWORD dwHandle,dwSize; } D3DNTHAL_DP2CREATEVERTEXSHADERFUNC;
+typedef struct { DWORD dwRegister,dwCount; } D3DNTHAL_DP2SETVERTEXSHADERCONST;

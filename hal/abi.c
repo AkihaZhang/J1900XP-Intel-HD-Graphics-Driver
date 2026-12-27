@@ -109,3 +109,7 @@ _Static_assert(sizeof(D3DNTHAL_DP2CREATEPIXELSHADER)==8 &&
     offsetof(D3DNTHAL_DP2CREATEPIXELSHADER,dwCodeSize)==4, "pixel program size");
 _Static_assert(sizeof(D3DNTHAL_DP2SETPIXELSHADERCONST)==8 &&
     offsetof(D3DNTHAL_DP2SETPIXELSHADERCONST,dwCount)==4, "pixel constants");
+_Static_assert(sizeof(D3DNTHAL_DP2CREATEVERTEXSHADERFUNC)==8 &&
+    offsetof(D3DNTHAL_DP2CREATEVERTEXSHADERFUNC,dwSize)==4, "vertex function size");
+_Static_assert(sizeof(D3DNTHAL_DP2SETVERTEXSHADERCONST)==8 &&
+    offsetof(D3DNTHAL_DP2SETVERTEXSHADERCONST,dwCount)==4, "vertex constants");

@@ -6,9 +6,10 @@ typedef unsigned char B;
 /* Numeric D3DDP2OP_* constants from Microsoft's WDK. */
 enum {
     INDEXED = 3, RS = 8, TRI = 18, STRIP = 19, ISTRIP = 20, FAN = 21, IFAN = 22, TSS = 25, INDEXED2 = 26,
-    VIEWPORT = 28, SETTRANSFORM = 36, CLEAR = 42, SET_VS = 47, STREAM = 49, STREAM_UM = 50, SET_INDICES = 51,
+    VIEWPORT = 28, SETTRANSFORM = 36, CLEAR = 42, SET_VS = 47, SET_VS_CONST = 48, STREAM = 49, STREAM_UM = 50, SET_INDICES = 51,
     DRAW = 52, DRAW_INDEXED = 53, CREATE_PS = 54, DELETE_PS = 55, SET_PS = 56, SET_PS_CONST = 57, DRAW2 = 59, DRAW_INDEXED2 = 60,
-    TEXBLT = 38, SET_RT = 41, CREATE_DECL = 71, DELETE_DECL = 72, SET_DECL = 73, SET_FUNC = 76,
+    TEXBLT = 38, SET_RT = 41, CREATE_DECL = 71, DELETE_DECL = 72, SET_DECL = 73,
+    CREATE_FUNC = 74, DELETE_FUNC = 75, SET_FUNC = 76,
     SCISSOR = 79, STREAM2 = 80, BLT = 81, COLORFILL = 82, SET_RT2 = 85, SET_DS = 86,
     STREAM_FREQ = 95, SURFACEBLT = 96
 };
@@ -161,42 +162,61 @@ static int valid_declarations(const j19_dp2_context *ctx)
     return bound;
 }
 
-static int pixel_shader(j19_dp2_context *ctx,U op,const B *p,U bytes,U *taken)
+static int shader(j19_dp2_context *ctx,U op,const B *p,U bytes,U *taken)
 {
-    *taken=op==CREATE_PS?8:4;
+    int vertex=op>=CREATE_FUNC,create=op==CREATE_FUNC || op==CREATE_PS;
+    U *active=vertex?&ctx->vertex_slot:&ctx->pixel_slot;
+    *taken=create?8:4;
     if (bytes<*taken) return J19_DP2_TRUNCATED;
     U h=dword(p);
-    if (op==SET_PS && !h) {
-        ctx->pixel_slot=0;
+    if (!h && (op==SET_PS || op==SET_FUNC)) {
+        *active=0;
         return J19_DP2_OK;
     }
     if (!h) return J19_DP2_BAD_DECL;
-    U slot=0,empty=0;
-    for (U i=0;i<J19_PS_LIMIT;i++) {
-        if (ctx->shaders[i].handle==h) slot=i+1;
-        if (!ctx->shaders[i].handle && !empty) empty=i+1;
+    U slot=0,empty=0,limit=vertex?J19_VS_LIMIT:J19_PS_LIMIT;
+    for (U i=0;i<limit;i++) {
+        U id=vertex?ctx->functions[i].handle:ctx->shaders[i].handle;
+        if (id==h) slot=i+1;
+        if (!id && !empty) empty=i+1;
     }
-    if (op==CREATE_PS) {
+    if (create) {
         U n=dword(p+4);
         if (n>bytes-8) return J19_DP2_TRUNCATED;
         if (slot) return J19_DP2_BAD_DECL;
         if (!empty) return J19_DP2_CAPACITY;
-        j19_shader *s=ctx->shaders+empty-1;
-        if (!j19_ps_compile(p+8,n,&s->program)) return J19_DP2_UNSUPPORTED;
-        s->handle=h;
+        if (vertex) {
+            j19_vertex_function *s=ctx->functions+empty-1;
+            if (!j19_vs_compile(p+8,n,&s->program)) return J19_DP2_UNSUPPORTED;
+            s->handle=h;
+        } else {
+            j19_shader *s=ctx->shaders+empty-1;
+            if (!j19_ps_compile(p+8,n,&s->program)) return J19_DP2_UNSUPPORTED;
+            s->handle=h;
+        }
         *taken+=n;
-    } else if (op==DELETE_PS) {
-        if (!slot || ctx->pixel_slot==slot) return J19_DP2_BAD_DECL;
-        zero_bytes(ctx->shaders+slot-1,sizeof(j19_shader));
+    } else if (op==DELETE_PS || op==DELETE_FUNC) {
+        if (!slot || *active==slot) return J19_DP2_BAD_DECL;
+        if (vertex) zero_bytes(ctx->functions+slot-1,sizeof(j19_vertex_function));
+        else zero_bytes(ctx->shaders+slot-1,sizeof(j19_shader));
     } else {
         if (!slot) return J19_DP2_UNSUPPORTED;
-        ctx->pixel_slot=slot;
+        *active=slot;
     }
     return J19_DP2_OK;
 }
 static int valid_shaders(const j19_dp2_context *ctx)
 {
-    if (ctx->pixel_slot>J19_PS_LIMIT) return 0;
+    if (ctx->pixel_slot>J19_PS_LIMIT || ctx->vertex_slot>J19_VS_LIMIT) return 0;
+    for (U i=0;i<J19_VS_LIMIT;i++) {
+        const j19_vertex_function *s=ctx->functions+i;
+        if (!s->handle) {
+            if (ctx->vertex_slot==i+1 || s->program.mode) return 0;
+            continue;
+        }
+        if (!j19_vs_valid(s->program.mode)) return 0;
+        for (U j=0;j<i;j++) if (ctx->functions[j].handle==s->handle) return 0;
+    }
     for (U i=0;i<J19_PS_CONSTANTS;i++) if (!j19_ps_finite(ctx->ps_constants[i])) return 0;
     for (U i=0;i<J19_PS_LIMIT;i++) {
         const j19_shader *s=ctx->shaders+i;
@@ -606,6 +626,14 @@ static void unpack(sink *dst, const B *v, U stride, U pos, const U start[3],
         copy_bytes(&draw->extra, &ctx->extra, sizeof draw->extra);
         copy_bytes(&draw->transforms, &ctx->transforms, sizeof draw->transforms);
         copy_bytes(&draw->texture, &ctx->texture, sizeof draw->texture);
+        draw->vertex_mode=0;
+        zero_bytes(draw->vs_values,sizeof draw->vs_values);
+        if (ctx->vertex_slot) {
+            const j19_vs *vs=&ctx->functions[ctx->vertex_slot-1].program;
+            draw->vertex_mode=vs->mode;
+            if (vs->mode&J19_VS_DP4) for (U k=0;k<4;k++)
+                copy_bytes(draw->vs_values+4*k,ctx->vs_constants[vs->reg[k]],4*sizeof(U));
+        }
         zero_bytes(draw->ps_values,sizeof draw->ps_values);
         if (ctx->pixel_slot) {
             copy_bytes(&draw->pixel,&ctx->shaders[ctx->pixel_slot-1].program,sizeof draw->pixel);
@@ -869,7 +897,9 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
             at += 16;
             continue;
         }
-        if (op==SET_PS_CONST) {
+        if (op==SET_PS_CONST || op==SET_VS_CONST) {
+            U limit=op==SET_PS_CONST?J19_PS_CONSTANTS:J19_VS_CONSTANTS;
+            U (*bank)[4]=op==SET_PS_CONST?ctx->ps_constants:ctx->vs_constants;
             if (!dst->events) return J19_DP2_UNSUPPORTED;
             for (i=0;i<count;i++) {
                 if (n-at<8) return J19_DP2_TRUNCATED;
@@ -877,9 +907,9 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
                 at+=8;
                 if (!nr) return J19_DP2_BAD_COUNT;
                 if (nr>(n-at)/16) return J19_DP2_TRUNCATED;
-                if (base>=J19_PS_CONSTANTS || nr>J19_PS_CONSTANTS-base) return J19_DP2_UNSUPPORTED;
+                if (base>=limit || nr>limit-base) return J19_DP2_UNSUPPORTED;
                 for (U k=0;k<nr;k++,at+=16) {
-                    U *v=ctx->ps_constants[base+k];
+                    U *v=bank[base+k];
                     for (U j=0;j<4;j++) v[j]=dword(c+at+4*j);
                     if (!j19_ps_finite(v)) return J19_DP2_BAD_STATE;
                 }
@@ -887,23 +917,24 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
             continue;
         }
         if (op==CREATE_DECL || op==DELETE_DECL || op==SET_DECL ||
+            op==CREATE_FUNC || op==DELETE_FUNC || op==SET_FUNC ||
             op==CREATE_PS || op==DELETE_PS || op==SET_PS) {
             if (!dst->events) return J19_DP2_UNSUPPORTED;
             for (i=0;i<count;i++) {
                 U taken;
-                if (op<=SET_PS) rc=pixel_shader(ctx,op,c+at,n-at,&taken);
+                if (op<=SET_PS || op>=CREATE_FUNC) rc=shader(ctx,op,c+at,n-at,&taken);
                 else rc=declaration(ctx,op,c+at,n-at,&taken);
                 if (rc) return rc;
                 at+=taken;
             }
             continue;
         }
-        if (op==SET_FUNC || op==STREAM_FREQ) {
+        if (op==STREAM_FREQ) {
             if (!dst->events) return J19_DP2_UNSUPPORTED;
-            U size=op==STREAM_FREQ?8:4;
+            U size=8;
             if (count>(n-at)/size) return J19_DP2_TRUNCATED;
             for (i=0;i<count;i++,at+=size)
-                if (dword(c+at) || (op==STREAM_FREQ && dword(c+at+4)!=1))
+                if (dword(c+at) || dword(c+at+4)!=1)
                     return J19_DP2_UNSUPPORTED;
             continue;
         }
@@ -946,6 +977,11 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
             ctx->stream_handle=ctx->stream_offset=0;
             at += 8;
             continue;
+        }
+        if (ctx->vertex_slot) {
+            const j19_vs *vs=&ctx->functions[ctx->vertex_slot-1].program;
+            U expected=vs->mode&J19_VS_TEX?J19_XYZ_DIFFUSE_TEX1:J19_XYZ_DIFFUSE;
+            if (dst->input_fvf!=expected || ctx->shader_fvf!=expected) return J19_DP2_STREAM;
         }
         if (ctx->shader_fvf &&
             ctx->shader_fvf != dst->input_fvf)
@@ -1114,12 +1150,12 @@ static int plan(const j19_dp2_context *ctx,j19_dp2_context *scratch,U events, co
     dst.capacity = capacity;
     dst.events = events;
     dst.out = 0;
-    copy_bytes(scratch, ctx, sizeof *scratch);
+    j19_dp2_copy_context(scratch,ctx);
     rc = walk(commands, command_bytes, vertices, vertex_bytes, stride, scratch, &dst, offset);
     if (rc != J19_DP2_OK) return rc;
     if (dst.used) {
         dst.out = out;
-        copy_bytes(scratch, ctx, sizeof *scratch);
+        j19_dp2_copy_context(scratch,ctx);
         rc = walk(commands, command_bytes, vertices, vertex_bytes, stride, scratch, &dst, offset);
         if (rc != J19_DP2_OK) return rc;
     }

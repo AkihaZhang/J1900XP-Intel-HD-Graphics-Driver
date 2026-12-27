@@ -27,3 +27,7 @@
 [指令模板](eu/ps_alu.asm)支持 MOV、ADD、SUB、MUL 及其饱和形式。SUB 使用第二源取负的加法实现。每个分量使用一条 SIMD8 指令。算术模板只替换通用寄存器编号。[常量模板](eu/ps_imm.asm)还填入通过检查的单精度立即数。包含采样时，最长程序恰好占用状态页的 0x440 到 0x5ff。顶点数据从 0x600 开始。
 
 设置 `J19_MESA_TOOLS` 为含有 Mesa i965_asm 和 i965_disasm 的目录后运行 `python verify.py`，可额外对照根据测试向量单独生成的汇编结果。普通测试默认运行独立的指令解释器和像素计算模型。支持上述小程序不代表满足 [Shader Model 2.0 的完整要求](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx9-graphics-reference-asm-ps-registers-ps-2-0)。驱动未向 XP 宣告该能力。
+
+## vs_2_0 位置变换
+
+每次绘制按 oPos 分量顺序保存四个常量向量。[带纹理](eu/matrix_tex_vs.asm)与[纯颜色](eu/matrix_vs.asm)程序使用 g1、g2 传递 64 字节矩阵，g3 起接收顶点。位置 MOV 路径不上传矩阵，复用只复制属性的顶点程序。与 XYZRHW 屏幕坐标绘制分开配置裁剪和视口变换。旧的固定功能 WVP 路径继续使用六个常量寄存器。

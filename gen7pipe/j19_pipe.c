@@ -4,6 +4,8 @@
 typedef unsigned U;
 _Static_assert(J19_C_COUNT<=16 && sizeof stage_ops==16*4*J19_C_COUNT,"EU expressions");
 _Static_assert(sizeof diffuse_vs==17*16 && sizeof diffuse_ps==5*16,"EU lengths");
+_Static_assert(sizeof matrix_vs==9*16 && sizeof matrix_tex_vs==sizeof matrix_vs,
+               "vs_2_0 payload");
 _Static_assert(sizeof screen_vs==6*16 && sizeof screen_tex_vs==sizeof screen_vs,
                "screen-space VS payload");
 _Static_assert(J19_VS+sizeof diffuse_vs<=J19_PS && J19_PS+sizeof diffuse_ps<=J19_VB &&
@@ -88,9 +90,12 @@ static int settings(const j19_dp2_draw *d,U *blend,U *mask,U stage)
     U func=e->known&J19_HAS_ALPHAFUNC ? e->alphafunc : 8;
     U screen=j19_screen_space(d->triangle.fvf);
     U fvf=screen?J19_XYZRHW_DIFFUSE:J19_XYZ_DIFFUSE;
+    if (d->vertex_mode && (!j19_vs_valid(d->vertex_mode) || screen ||
+        !!(d->vertex_mode&J19_VS_TEX)!=(stage!=J19_DIFFUSE) ||
+        !finite_matrix(d->vs_values))) return 0;
     if (!stage || d->triangle.fvf!=(fvf|(stage==J19_DIFFUSE?0u:0x100u)) ||
         (s->known & ~31u) || (s->known&3)!=3 || s->zenable>1 ||
-        (!screen && (!(s->known&J19_HAS_LIGHTING) || s->lighting)) ||
+        (!screen && !d->vertex_mode && (!(s->known&J19_HAS_LIGHTING) || s->lighting)) ||
         s->cullmode<1 || s->cullmode>3 || (e->known&~J19_EXTRA_MASK) ||
         test>1 || !func || func>8 || ((e->known&J19_HAS_ALPHAREF) && e->alpharef>255) ||
         ((e->known&J19_HAS_SCISSORTEST) && e->scissortest>1) ||
@@ -238,9 +243,17 @@ static int encode(const j19_gtt_arena *a,const j19_dd_surface *rt,
     p[J19_DEPTH/4+2]=zd[3];
     if ((mask&(1u<<16)) && (d->extra.known&J19_HAS_ALPHAREF))
         p[J19_CC/4+1]=d->extra.alpharef; /* UNORM8, upper 24 bits zero */
-    if (screen) {
+    /* Only XYZRHW bypasses clipping. A programmable position MOV
+     * shares the constant-free EU program but still uses clip space. */
+    U push=0;
+    if (screen || (d->vertex_mode&J19_VS_MOV)) {
         words(p+J19_VS/4,tex?screen_tex_vs:screen_vs,sizeof screen_vs/4);
+    } else if (d->vertex_mode&J19_VS_DP4) {
+        push=2;
+        words(p+J19_MATRIX/4,d->vs_values,16);
+        words(p+J19_VS/4,tex?matrix_tex_vs:matrix_vs,sizeof matrix_vs/4);
     } else {
+        push=6;
         columns(p+J19_MATRIX/4,d->transforms.world);
         columns(p+J19_MATRIX/4+16,d->transforms.view);
         columns(p+J19_MATRIX/4+32,d->transforms.projection);
@@ -272,8 +285,8 @@ static int encode(const j19_gtt_arena *a,const j19_dd_surface *rt,
     cmd[18]=0x78240000; cmd[19]=J19_BLEND|1;
     cmd[20]=0x78250000; cmd[21]=J19_DEPTH|1;
     cmd[22]=0x780e0000; cmd[23]=J19_CC|1;
-    cmd[24]=0x78150005; cmd[25]=screen?0:6; /* no WVP push for XYZRHW */
-    cmd[27]=screen?1u:((mode==J19_CONSTANT_ABSOLUTE ? state.gpu_base : 0u)|J19_MATRIX|1u);
+    cmd[24]=0x78150005; cmd[25]=push; /* GRFs, independent of rasterization mode */
+    cmd[27]=!push?1u:((mode==J19_CONSTANT_ABSOLUTE ? state.gpu_base : 0u)|J19_MATRIX|1u);
     cmd[31]=0x78100004; cmd[32]=J19_VS;
     cmd[35]=(1u<<20)|((tex?2u:1u)<<11); /* g1, 32 or 64 bytes of VF payload */
     cmd[36]=(15u<<25)|1;      /* 16 VS threads, cache on */

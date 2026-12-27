@@ -48,12 +48,12 @@ if (rc == J19_DP2_OK) {
 
 CLEAR 的 TARGET（1）要求至少一个完全在目标内的矩形，不再次裁剪。TARGET 加 COMPUTERECTS（9）会按视口求交，跳过空交集。此标志组合允许计数为零，表示整个当前视口。原始空矩形、反向矩形和模板清除均拒绝。D16 清除要求存在匹配的深度绑定，见[深度缓冲说明](../gen7pipe/README.md)。
 
-基础三角形接口支持 XYZ + DIFFUSE（0x42，16 字节）或 XYZRHW + DIFFUSE（0x44，20 字节）。事件接口还支持各带一组二维纹理坐标（0x142 和 0x144，24 和 28 字节）。这四种布局在事件接口中也都可以省略漫反射字段（0x002、0x004、0x102、0x104）。包括纯状态调用也请传入有效格式。坐标保留浮点位模式。屏幕坐标的范围由[顶点编码器](../gen7draw/README.md)复核。带资源的事件接口处理流和索引缓冲绑定、目标切换、固定功能矩阵及第一纹理阶段。支持下述受限的像素着色器。
+基础三角形接口支持 XYZ + DIFFUSE（0x42，16 字节）或 XYZRHW + DIFFUSE（0x44，20 字节）。事件接口还支持各带一组二维纹理坐标（0x142 和 0x144，24 和 28 字节）。这四种布局在事件接口中也都可以省略漫反射字段（0x002、0x004、0x102、0x104）。包括纯状态调用也请传入有效格式。坐标保留浮点位模式。屏幕坐标的范围由[顶点编码器](../gen7draw/README.md)复核。带资源的事件接口处理流和索引缓冲绑定、目标切换、固定功能矩阵及第一纹理阶段。支持下述受限的顶点与像素着色器。
 
 ## 宿主测试
 
 ```sh
-cc -std=c11 -pedantic -Wall -Wextra -Werror -O2 j19_dp2.c j19_ps.c test_dp2.c -o test_dp2
+cc -std=c11 -pedantic -Wall -Wextra -Werror -O2 j19_dp2.c j19_ps.c j19_vs.c test_dp2.c -o test_dp2
 ./test_dp2
 ```
 
@@ -133,3 +133,11 @@ cc -std=c11 -pedantic -Wall -Wextra -Werror -O2 j19_dp2.c j19_ps.c test_dp2.c -o
 驱动仅快照程序引用的向量，按引用序号升序紧凑装入 g64 到 g79。每个向量的四条立即数广播算作一个向量操作。数值按原始位模式传递，拒绝无穷和 NaN，不在内核使用浮点运算。[x86 测试](../tests/test_const.py)检查单次调用中连续更新和切换程序的结果，以及更新失败时的回滚。
 
 内核使用 `j19_dp2_plan`。原上下文和下一状态指针必须不同，每个适配器只用一个串行工作区。出错后工作区内容无效，保持原状态。静态栈检查与回放详见[内核检查说明](../compat/README.md)。
+
+## D3D9 顶点程序
+
+[DP2 74](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2createvertexshaderfunc) 创建独立的 vs_2_0 函数。每个上下文有八个槽位，单个程序最多 4096 字节。75 删除已解绑的程序，76 切换函数或用零恢复固定功能。顶点声明、顶点函数和像素程序可使用相同数值的句柄。[DP2 48](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2setvertexshaderconst) 逐段设置 [c0 到 c255](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx9-graphics-reference-asm-vs-registers-vs-2-0)，与像素常量独立。
+
+[解析器](j19_vs.c)接受 v0 位置、v1 颜色和可选 v2 纹理坐标。必须显式选用匹配的 XYZ 布局。位置可直接写入 oPos，也可用一条 [m4x4](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/m4x4---vs) 或四条独立 dp4 指令生成。颜色直接写入 oD0，纹理坐标直接写入 oT0。未实现任意寄存器映射、光照、变形、骨骼蒙皮或流程控制。
+
+[x86 测试](../tests/test_vs.py)用非对称矩阵验证行序、透视 W、常量边界、两条 SIMD4 顶点、函数切换、句柄重用和与像素程序同时启用。宿主测试覆盖全部 256 个 m4x4 起始寄存器、逐位修改和非对齐输入。

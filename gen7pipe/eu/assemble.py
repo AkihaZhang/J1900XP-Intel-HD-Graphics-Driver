@@ -17,6 +17,7 @@ def generate(tools):
     with TemporaryDirectory() as tmp:
         for stage,count in [('diffuse_vs',17),('diffuse_ps',5),('modulate_vs',17),
                             ('modulate_ps',12),('modulate_rgb_ps',12),
+                            ('matrix_vs',9),('matrix_tex_vs',9),
                             ('ps_imm',1),('ps_alu',8),('stage_ops',44),('screen_vs',6),('screen_tex_vs',6)]:
             name='urb MsgDesc:' if stage.endswith('_vs') else 'RT write SIMD8'
             path = HERE / (stage+'.asm')

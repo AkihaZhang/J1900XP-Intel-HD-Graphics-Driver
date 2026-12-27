@@ -574,7 +574,7 @@ static HRESULT decode(j19_context *c,const unsigned char *cmd,unsigned len,
         }
         next->target_handle=0;
         hold_z(c,z,next);
-        j19_copy(&c->dp2,next,sizeof *next);
+        j19_dp2_copy_context(&c->dp2,next);
     }
     return hr;
 }

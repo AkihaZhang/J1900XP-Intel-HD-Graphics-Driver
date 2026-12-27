@@ -4,6 +4,7 @@
 /* XP DP2 subset. Pure decoding with no DDI pointers or GPU access. */
 #include <limits.h>
 #include "j19_ps.h"
+#include "j19_vs.h"
 #if CHAR_BIT != 8 || UINT_MAX != 0xffffffffu
 #error Requires 8-bit bytes and 32-bit unsigned int.
 #endif
@@ -211,6 +212,9 @@ typedef struct j19_dp2_context {
     j19_u32 shader_fvf; /* 0 = supplied by caller, UINT_MAX = explicitly unbound */
     j19_u32 declaration; /* odd runtime handle, or zero for direct FVF */
     j19_declaration declarations[J19_DECL_LIMIT];
+    j19_u32 vertex_slot;
+    j19_vertex_function functions[J19_VS_LIMIT];
+    j19_u32 vs_constants[J19_VS_CONSTANTS][4];
     j19_u32 pixel_slot; /* 1-based index, 0 for fixed function */
     j19_shader shaders[J19_PS_LIMIT];
     j19_u32 ps_constants[J19_PS_CONSTANTS][4];
@@ -221,6 +225,19 @@ typedef struct j19_dp2_context {
     j19_dp2_texture texture;
 } j19_dp2_context;
 
+/* Context snapshots are now several KiB. Force an inline integer copy
+ * on x86 without importing a CRT helper or spilling a context to stack. */
+static inline void j19_dp2_copy_context(j19_dp2_context *dst,const j19_dp2_context *src)
+{
+#if defined(J19_KERNEL) && defined(__clang__)
+    __builtin_memcpy_inline(dst,src,sizeof *dst);
+#else
+    unsigned char *d=(unsigned char *)dst;
+    const unsigned char *s=(const unsigned char *)src;
+    for (unsigned i=0;i<sizeof *dst;i++) d[i]=s[i];
+#endif
+}
+
 typedef struct j19_dp2_draw {
     j19_dp2_triangle triangle;
     j19_dp2_extra extra;
@@ -229,6 +246,7 @@ typedef struct j19_dp2_draw {
     j19_u32 edge_flags;        /* D3DTRIFLAG_EDGEENABLE1/2/3 */
     j19_dp2_transforms transforms; /* independent snapshot, vertices unchanged */
     j19_dp2_texture texture;
+    j19_u32 vertex_mode,vs_values[16]; /* output order, independent of fixed-function WVP */
     j19_u32 ps_values[J19_PS_ALUS-1][4]; /* referenced constants, ascending order */
     j19_ps pixel; /* immutable per-draw IR, zero count for fixed function */
     j19_u32 uv[3][2]; /* little-endian IEEE-754 bits, TEX1 only */

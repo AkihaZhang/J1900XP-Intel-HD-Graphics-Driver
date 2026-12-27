@@ -19,3 +19,5 @@ _Static_assert(D3DSIO_MOV==1 && D3DSIO_ADD==2 && D3DSIO_SUB==3 && D3DSIO_MUL==5 
 _Static_assert(D3DSPR_TEMP==0 && D3DSPR_INPUT==1 && D3DSPR_TEXTURE==3 &&
     D3DSPR_COLOROUT==8 && D3DSPR_SAMPLER==10, "pixel registers");
 _Static_assert(D3DSIO_DEF==81 && D3DSPR_CONST==2, "pixel constant tokens");
+_Static_assert(D3DVS_VERSION(2,0)==0xfffe0200u && D3DSIO_DP4==9 && D3DSIO_M4x4==20 &&
+    D3DSPR_RASTOUT==4 && D3DSPR_ATTROUT==5 && D3DSPR_TEXCRDOUT==6, "vertex shader tokens");

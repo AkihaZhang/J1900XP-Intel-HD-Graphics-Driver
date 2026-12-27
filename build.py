@@ -66,13 +66,13 @@ print('Target XP SP'+sp+' x86, NTDDI_VERSION=0x05010'+sp+'00',flush=True)
 common = '-std=c11 -Os -D_WIN32_WINNT=0x0501 -march=i686 -ffreestanding -fno-stack-protector -Wall -Wextra -Werror'.split()
 common += ['-DWINVER=0x0501', '-DNTDDI_VERSION=0x05010'+sp+'00']
 kernel = common + '-DJ19_KERNEL=1 -Idriver/inc -D_X86_=1 -mno-sse -mno-mmx -mno-80387 -Wframe-larger-than=1536 -fstack-usage -mno-stack-arg-probe -fno-builtin -fno-unwind-tables -fno-asynchronous-unwind-tables'.split()
-for src in ['dp2/j19_dp2.c','dp2/j19_ps.c','gen7/j19_blt.c','gen7draw/j19_draw.c',
+for src in ['dp2/j19_dp2.c','dp2/j19_ps.c','dp2/j19_vs.c','gen7/j19_blt.c','gen7draw/j19_draw.c',
             'gtt/j19_gtt.c','submit/j19_submit.c','gen7draw/j19_target.c','ddraw/j19_dd.c','gen7pipe/j19_pipe.c']:
     obj = out/(Path(src).stem+'.o')
     run(cc,*kernel,'-c',src,'-o',obj)
     refs=subprocess.check_output([tools/'llvm-nm','--undefined-only',obj],text=True)
     expected={'_j19_blt_copy','_j19_blt_fill','_j19_blt_transfer','_j19_blt_key'} if src.startswith('submit/') else set()
-    if src.endswith('/j19_dp2.c'): expected={'_j19_ps_compile'}
+    if src.endswith('/j19_dp2.c'): expected={'_j19_ps_compile','_j19_vs_compile'}
     if src.endswith('/j19_target.c'): expected={'_j19_gtt_describe'}
     if src.startswith('gen7pipe/'): expected={'_j19_draw_encode','_j19_draw_textured','_j19_draw_screen','_j19_draw_more','_j19_gtt_describe','_j19_target_encode'}
     if src.startswith('ddraw/'):
@@ -82,7 +82,7 @@ for src in ['dp2/j19_dp2.c','dp2/j19_ps.c','gen7/j19_blt.c','gen7draw/j19_draw.c
 
 run(cc,*kernel,'-fsyntax-only','hal/vertex_abi.c')
 
-hal_objects=[out/(n+'.o') for n in ('j19_gtt','j19_blt','j19_dd','j19_dp2','j19_ps','j19_draw','j19_target','j19_pipe')]
+hal_objects=[out/(n+'.o') for n in ('j19_gtt','j19_blt','j19_dd','j19_dp2','j19_ps','j19_vs','j19_draw','j19_target','j19_pipe')]
 for src in ['hal/abi.c','hal/j19_hal.c','hal/j19_d3d.c','hal/j19_owner.c',
             'hal/j19_exchange.c','engine/j19_engine.c',
             'engine/j19_flow.c','engine/j19_port.c','engine/j19_window.c','gtt/j19_resident.c','gtt/j19_pool.c']:
@@ -121,7 +121,7 @@ print('build/j19vbe.com DOS real-mode inquiry utility')
 run(cc,*kernel,'-c','tests/trace.c','-o',out/'trace.o')
 run(tools/'lld-link','/dll','/subsystem:native,5.01','/machine:x86','/nodefaultlib',
     '/entry:trace@24','/release','/base:0x180000','/timestamp:0','/out:build/trace.pe',
-    *[out/(name+'.o') for name in ('trace','j19_draw','j19_dp2','j19_ps','j19_blt','j19_gtt','j19_submit','j19_target')])
+    *[out/(name+'.o') for name in ('trace','j19_draw','j19_dp2','j19_ps','j19_vs','j19_blt','j19_gtt','j19_submit','j19_target')])
 with pefile.PE(str(out/'trace.pe')) as test:
     assert not hasattr(test,'DIRECTORY_ENTRY_IMPORT')
 

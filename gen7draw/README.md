@@ -39,7 +39,7 @@
 在本目录运行以下命令，无需 GPU 或 Windows。
 
 ```sh
-cc -std=c11 -O2 -Wall -Wextra -Werror ../dp2/j19_dp2.c ../dp2/j19_ps.c j19_draw.c test_draw.c -o test_draw
+cc -std=c11 -O2 -Wall -Wextra -Werror ../dp2/j19_dp2.c ../dp2/j19_ps.c ../dp2/j19_vs.c j19_draw.c test_draw.c -o test_draw
 ./test_draw
 ```
 
