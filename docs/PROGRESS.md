@@ -38,7 +38,8 @@
 | `641ac6c` [着色器诊断](../d3dtest/README.md) | j19shader.exe 通过 VS、PS 和常量生成两块独立区域，x86 回放核对 4096 个 ARGB 和行间填充 |
 | `0d0fa90` [DD7 缩放诊断](../ddrawtest/README.md) | 按设备能力检测两倍放大，32 位 x86 HAL 路径分别回读普通复制、色键与点采样结果 |
 | `66bf673` [16 位离屏缩放](../gen7pipe/README.md) | B5G6R5_UNORM 纹理与目标，回放 16 位完整 DD7 诊断和 37×21 奇数尺寸的多色输入，保持 D3D 回调关闭 |
-| [0.4.0-alpha.1](https://github.com/AkihaZhang/J1900XP-Intel-HD-Graphics-Driver/releases/tag/v0.4.0-alpha.1) | 检测包增加着色器与缩放检查，开发包保留实验性 GDI 安装路径 |
+| `00dd39c` [0.4.0-alpha.1](https://github.com/AkihaZhang/J1900XP-Intel-HD-Graphics-Driver/releases/tag/v0.4.0-alpha.1) | 检测包增加着色器与缩放检查，开发包保留实验性 GDI 安装路径 |
+| [ps_2_0 源分量选择](../gen7pipe/README.md) | 八种源选择与独立取负，重排与原位写回共用临时寄存器时保留输入快照，交叉验证 64 种双源组合 |
 
 ## 已做的离线核对
 

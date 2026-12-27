@@ -59,6 +59,15 @@ int main(void)
     bad=*code; bad.alu[2].dst=12; CHECK(!j19_ps_valid(&bad));
     bad=*code; bad.count=6; CHECK(!j19_ps_valid(&bad));
     bad=*code; bad.alu[3].op|=J19_PS_SAT; CHECK(!j19_ps_valid(&bad));
+    bad=*code; bad.alu[0].neg=4; CHECK(!j19_ps_valid(&bad));
+    bad=*code; bad.alu[3].neg=1; CHECK(!j19_ps_valid(&bad));
+    bad=*code; bad.alu[3].lhs=0x55; CHECK(!j19_ps_valid(&bad));
+    bad=*code; bad.alu[3].rhs=0xe4; CHECK(!j19_ps_valid(&bad));
+    for (U k=0;k<256;k++) {
+        int allowed=k%85==0 || k==0xe4 || k==0x1b || k==0xc9 || k==0xd2;
+        bad=*code; bad.alu[0].lhs=(B)k; CHECK(j19_ps_valid(&bad)==allowed);
+        bad=*code; bad.alu[1].rhs=(B)k; CHECK(j19_ps_valid(&bad)==allowed);
+    }
     for (U i=1;i<sizeof ps;i++) {
         ctx=fresh;
         cmd[2]=i;

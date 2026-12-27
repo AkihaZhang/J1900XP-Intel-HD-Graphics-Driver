@@ -8,6 +8,9 @@ static U token(const B *p)
 }
 static U source(U t)
 {
+    /* Decode only the selector and optional negate bit separately.
+     * Other modifiers, relative indexing and reserved bits stay invalid. */
+    t=(t&~0x01ff0000u)|(J19_XYZW<<16);
     if (t>=0xa0e40000 && t<0xa0e40000+J19_PS_CONSTANTS) return J19_PS_C0+(t-0xa0e40000);
     if (t==0x90e40000) return J19_PS_V0;
     if ((t&~15u)==0x80e40000 && (t&15)<12) return t&15;
@@ -75,6 +78,9 @@ int j19_ps_compile(const B *code,U bytes,j19_ps *out)
             inst->dst=(B)(d&15);
             if (d&0x00100000) inst->op|=J19_PS_SAT;
         }
+        inst->lhs=(B)(a>>16);
+        inst->rhs=(B)(b>>16);
+        inst->neg=(B)(((a>>24)&1)|((b>>23)&2));
         inst->a=(B)source(a);
         inst->b=(inst->op&127)==J19_PS_MOV?0:(B)source(b);
     }

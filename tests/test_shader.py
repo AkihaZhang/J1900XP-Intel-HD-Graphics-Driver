@@ -18,6 +18,9 @@ TEXLD=(0x0200001f,0x80000000,0xb0030000,0x0200001f,0x90000000,0xa00f0800,
 def alu(opcode,dst,a,b=None,sat=False):
     return opcode,dst,a,b,sat
 
+def read(r):
+    return r if isinstance(r,tuple) else (r,'xyzw',False)
+
 def output(r):
     return alu(1,OUT,r)
 
@@ -25,8 +28,9 @@ def blob(code,sample=True):
     tokens=[0xffff0200,*DEFV]
     if sample: tokens.extend(TEXLD)
     def source(r):
-        if r>=16: return 0xa0e40000+r-16
-        return 0x90e40000 if r==V else 0x80e40000+r
+        r,channels,neg=read(r)
+        reg=0xa0000000+r-16 if r>=16 else 0x90000000 if r==V else 0x80000000+r
+        return reg|(int(neg)<<24)|sum('xyzw'.index(ch)<<(16+i*2) for i,ch in enumerate(channels))
     for cmd,dst,a,b,sat in code:
         target=0x800f0000+(0x800 if dst==OUT else dst)+(sat<<20)
         tokens.extend([cmd+((2 if b is None else 3)<<24),target,source(a)])
@@ -41,10 +45,13 @@ def drop(h): return op(55,1,h)
 def oracle(code,color,texel,constants):
     temps={V:color,0:texel,**constants}
     for cmd,dst,a,b,sat in code:
-        x=temps[a]
+        def value(r):
+            k,channels,neg=read(r)
+            return [temps[k]['xyzw'.index(ch)]*(-1 if neg else 1) for ch in channels]
+        x=value(a)
         if cmd==1: v=x
         else:
-            y=temps[b]
+            y=value(b)
             v=[{2:r+s,3:r-s,5:r*s}[cmd] for r,s in zip(x,y)]
         temps[dst]=[max(0.,min(x,1.)) for x in v] if sat else v
     return tuple(temps[OUT])
@@ -65,9 +72,10 @@ def model(program,texels,colors,sample):
             assert op0==0x00600001 and a==0 and 64<=dst<80
             regs[dst]=unpack('<f',pack('<I',b))*8
             continue
-        assert 16<=dst<=63 or 124<=dst<=127
-        assert a&~0xfe0==0x008d0000
+        assert 16<=dst<=63 or 80<=dst<=95 or 124<=dst<=127
+        assert a&~0x4fe0==0x008d0000
         x=regs[(a>>5)&127]
+        if a&0x4000: x=[-v for v in x]
         if cmd==0x00600001:
             assert fmt&0xf01fffff==0x200003bd and not b
             result=x
@@ -91,13 +99,22 @@ def assemble(code,sample,constants):
         for i,value in enumerate(values):
             bits=unpack('<I',pack('<f',value))[0]
             text+='mov(8) g%d<1>F 0x%08xF { align1 1Q };\n'%(uniforms[k]+i,bits)
+    regs={**{i:16+4*i for i in range(12)},V:12,OUT:124,**uniforms}
+    spare=80
     for cmd,dst,a,b,sat in code:
+        operands=[read(a)]+([] if b is None else [read(b)])
+        target=regs[dst]
+        if any(src==dst and sw!='xyzw' for src,sw,_ in operands):
+            target=spare
+            spare+=4
         for c in range(4):
-            def reg(r): return 'g'+str((uniforms[r] if r>=16 else {OUT:124,V:12}.get(r,16+4*r))+c)
             name={1:'mov',2:'add',3:'add',5:'mul'}[cmd]+('.sat' if sat else '')
-            text+=name+'(8) '+reg(dst)+'<1>F '+reg(a)+'<8,8,1>F'
-            if b is not None: text+=' '+('-' if cmd==3 else '')+reg(b)+'<8,8,1>F'
+            text+=name+'(8) g%d<1>F'%(target+c)
+            for j,(src,sw,neg) in enumerate(operands):
+                sign='-' if neg^(j==1 and cmd==3) else ''
+                text+=' '+sign+'g%d<8,8,1>F'%(regs[src]+'xyzw'.index(sw[c]))
             text+=' { align1 1Q };\n'
+        regs[dst]=target
     text+=base[base.index('sendc(8)'):]
     with tempfile.TemporaryDirectory() as tmp:
         src,dst=Path(tmp)/'ps.asm',Path(tmp)/'ps.bin'
@@ -167,6 +184,33 @@ class Shaders(unittest.TestCase):
             for j,case in enumerate(group): check(d.plan(j)[0],case)
             assert not d.step()
         d.close()
+    def test_swizzle(self):
+        d,c=setup(D3D)
+        channels=('xyzw','xxxx','yyyy','zzzz','wwww','yzxw','zxyw','wzyx')
+        for i,lhs in enumerate(channels):
+            # All pairs of legal selectors. Alias r0 as both inputs and
+            # output. Four consecutive renames use the last reserved GRF.
+            cases=[]
+            for j,rhs in enumerate(channels):
+                cases.append((alu(2,0,(0,lhs,bool(i&1)),(0,rhs,bool(j&1))),
+                              alu(3,0,(V,rhs,False),(0,'wzyx',True)),
+                              alu(5,0,(0,'yzxw',True),(V,lhs,True),True),
+                              alu(1,0,(0,'zxyw',True)),output(0)))
+            cmd=TSTART+BIND+b''.join(make(1,blob(code))+use(1)+TTRI+use(0)+drop(1) for code in cases)
+            assert d.textured(c,cmd)==(0,0)
+            for index,case in enumerate(cases): check(d.plan(index)[0],case)
+            assert not d.step()
+        # Shader Model 2.0 limits the final write and disallows arbitrary
+        # channel orders, unsupported modifiers and texld swizzles.
+        invalid=[blob((alu(1,1,(0,'xyyx',False)),output(1))),
+                 blob((output((0,'xxxx',False)),)),blob((output((0,'xyzw',True)),))]
+        program=blob((alu(1,1,0),output(1)))
+        for i,t in ((16,0x8be40000),(16,0x82e40000),(12,0xb0ff0000)):
+            invalid.append(program[:i]+(t,)+program[i+1:])
+        for bad in invalid:
+            assert d.textured(c,make(1,bad))==(UNPARSED,4)
+        d.close()
+
     def test_lifetime(self):
         d,c=setup(D3D)
         c2,hr=d.ctx()

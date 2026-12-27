@@ -122,7 +122,8 @@ cc -std=c11 -pedantic -Wall -Wextra -Werror -O2 j19_dp2.c j19_ps.c j19_vs.c test
 - 54 根据字节长度读取一段最多 4096 字节的 ps_2_0 程序，只创建，不切换。每个上下文最多八个程序。
 - 56 使用非零句柄切换程序。零恢复固定功能，保留先前纹理阶段状态。55 删除已解除绑定的程序。当前拒绝直接删除绑定中的程序。
 - [解析器](j19_ps.c)检查版本、[指令长度和控制字段](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/instruction-token)、注释长度、寄存器类型、写掩码、读取前定义和唯一的末尾 END。保留已校验的向量操作，每次绘制携带自己的副本。
-- 可用 v0 漫反射输入和单次 [texld r0, t0, s0](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/texld---ps-2-0)。无采样程序目前要求顶点布局不带纹理坐标。支持 r0 到 r11，每个程序的常量装载与全向量算术指令合计最多五条，包括最后的 [mov oC0](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx9-graphics-reference-asm-ps-registers-output-color)。可选饱和运算，暂不支持分支、分量重排、部分写入和通用顶点程序。
+- 可用 v0 漫反射输入和单次 [texld r0, t0, s0](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/texld---ps-2-0)。无采样程序目前要求顶点布局不带纹理坐标。支持 r0 到 r11，每个程序的常量装载与全向量算术指令合计最多五条，包括最后的 [mov oC0](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx9-graphics-reference-asm-ps-registers-output-color)。可选饱和运算，暂不支持分支、部分写入和通用顶点程序。
+- 全向量算术源支持 [ps_2_0 分量选择](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx9-graphics-reference-asm-ps-registers-modifiers-source-register-swizzling)的 xyzw、xxxx、yyyy、zzzz、wwww、yzxw、zxyw 和 wzyx，可分别[取负](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx9-graphics-reference-asm-ps-registers-modifiers-source)。拒绝其他重排、相对寻址和未实现的修饰符。texld 仍使用固定参数，最终 mov oC0 要求完整、未经修饰的源。
 
 [宿主解析测试](test_ps.c)检查非对齐输入、逐字节截断、1056 次单比特变化、句柄与回滚。[x86 联调](../tests/test_shader.py)同时检查固定功能切换、寄存器值和错误路径。详见 [EU 编码](../gen7pipe/README.md)。
 

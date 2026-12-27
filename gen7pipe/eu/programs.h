@@ -105,7 +105,7 @@ static const unsigned matrix_tex_vs[] = {
 static const unsigned ps_imm[] = {
     0x00600001u, 0x280073fdu, 0x00000000u, 0x3f800000u,
 };
-/* ps_alu.asm sha256 df6e2890902b3397a91d545e505078b48566c647313902d50455ca685702ee8f */
+/* ps_alu.asm sha256 3f6025ac1bae0484e81c00e71f9034edf9c95b3d1461acdc03ae6591970cdcd1 */
 static const unsigned ps_alu[] = {
     0x00600001u, 0x228003bdu, 0x008d0200u, 0x00000000u,
     0x00600040u, 0x228077bdu, 0x008d0200u, 0x008d0180u,

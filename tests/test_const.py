@@ -53,6 +53,19 @@ class Constants(unittest.TestCase):
         for invalid in (define(body,32,BASE),blob((output(C0+32),))):
             assert d.textured(c,make(3,invalid))==(UNPARSED,4)
         d.close()
+    def test_swizzled_constants(self):
+        d,c=setup()
+        # One shader aliases two different temporary names. The second
+        # source of SUB is negated twice, including a constant component.
+        code=(alu(5,0,(0,'wzyx',True),(C0+31,'wwww',True)),
+              alu(1,11,(0,'zxyw',False)),
+              alu(3,11,(11,'yzxw',False),(C0+31,'yyyy',True),True),
+              output(11))
+        body=define(blob(code),31,BIAS)
+        assert d.textured(c,TSTART+BIND+make(8,body)+use(8)+TTRI)==(0,0)
+        check(d.plan(0)[0],code,constants={C0+31:BIAS})
+        d.close()
+
     def test_invalid(self):
         d,c=setup()
         body=blob(CODE)
