@@ -20,7 +20,7 @@ typedef struct j19_render {
     const unsigned char *(*buffer)(j19_device *,j19_surface *);
     /* Allocate read-only, distinct, bound and pinned state pages. */
     BOOL (*acquire)(j19_device *,j19_gtt_handle *);
-    void (*release)(j19_device *,j19_gtt_handle);
+    BOOL (*release)(j19_device *,j19_gtt_handle);
     /* Materialize every batch before the first tail write. Never post here. */
     HRESULT (*prepare)(j19_device *,const j19_plan *,unsigned);
     unsigned mode, urb_kb, count, pages;

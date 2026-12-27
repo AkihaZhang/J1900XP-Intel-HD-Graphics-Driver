@@ -290,9 +290,14 @@ static DWORD allocate_object(DD_CREATESURFACEDATA *p,BOOL buffer)
         j19_zero(s,sizeof *s);
         return HANDLED(p,DDERR_OUTOFVIDEOMEMORY);
     }
-    if (s->image.handle.slot==d->status.slot || j19_gtt_describe(d->arena,s->image.handle,&mem) || !mem.writable ||
+    if (s->image.handle.slot==d->status.slot || j19_gtt_describe(d->arena,s->image.handle,&mem) ||
+        (!buffer && !mem.writable) ||
         mem.requested_bytes<s->bytes || s->offset>UINT_MAX-s->bytes || (s->offset&63)) {
-        d->ops->release(d,s);
+        if (!d->ops->release(d,s)) {
+            s->backed=TRUE;
+            d->lost=TRUE;
+            return HANDLED(p,DDERR_SURFACELOST);
+        }
         j19_zero(s,sizeof *s);
         return HANDLED(p,DDERR_OUTOFVIDEOMEMORY);
     }
@@ -339,11 +344,14 @@ static DWORD release_object(DD_DESTROYSURFACEDATA *p,BOOL buffer)
         d->lost=TRUE;
         return HANDLED(p,DDERR_SURFACELOST);
     }
+    if (!d->ops->release(d,s)) {
+        d->lost=TRUE;
+        return HANDLED(p,DDERR_SURFACELOST);
+    }
     j19_d3d_forget(d,s);
     s->local->dwReserved1=s->global->dwReserved1=0;
     s->global->fpVidMem=0;
     d->used-=s->bytes;
-    d->ops->release(d,s);
     j19_zero(s,sizeof *s);
     return HANDLED(p,DD_OK);
 }
@@ -388,11 +396,15 @@ static DWORD lock_object(DD_LOCKDATA *p,BOOL buffer)
     }
     hr=j19_ready(d,s,(p->dwFlags&DDLOCK_WAIT)!=0);
     if (hr!=DD_OK) return HANDLED(p,hr);
-    base=d->ops->map(d,s,p->fpProcess,p->dwFlags);
-    if (!base) return HANDLED(p,DDERR_INVALIDPARAMS);
+    base=d->ops->map(d,s,p->fpProcess,p->dwFlags,p->bHasRect?&r:NULL);
+    if (!base) return HANDLED(p,d->lost?DDERR_SURFACELOST:DDERR_INVALIDPARAMS);
     /* Enforce the conservative 2 GiB user split even on /3GB systems. */
     if (base<0x10000u || base>0x80000000u-s->bytes) {
-        d->ops->unmap(d,s);
+        if (!d->ops->unmap(d,s)) {
+            s->locked=TRUE;
+            d->lost=TRUE;
+            return HANDLED(p,DDERR_SURFACELOST);
+        }
         return HANDLED(p,DDERR_INVALIDPARAMS);
     }
     s->locked=TRUE;
@@ -411,7 +423,10 @@ static DWORD unlock_object(DD_UNLOCKDATA *p,BOOL buffer)
     if (!s) return HANDLED(p,DDERR_SURFACELOST);
     if (!!s->buffer_kind!=buffer) return HANDLED(p,DDERR_INVALIDOBJECT);
     if (!s->locked) return HANDLED(p,DDERR_NOTLOCKED);
-    d->ops->unmap(d,s);
+    if (!d->ops->unmap(d,s)) {
+        d->lost=TRUE;
+        return HANDLED(p,DDERR_SURFACELOST);
+    }
     s->locked=FALSE;
     return HANDLED(p,DD_OK);
 }
@@ -593,7 +608,7 @@ BOOL j19_shutdown(DHPDEV p)
     for (i=0;i<J19_SURFACES;i++) {
         j19_surface *s=d->surfaces+i;
         if (s->backed && s->locked) {
-            d->ops->unmap(d,s);
+            if (!d->ops->unmap(d,s)) { d->lost=TRUE; return FALSE; }
             s->locked=FALSE;
         }
     }
@@ -609,7 +624,7 @@ BOOL j19_shutdown(DHPDEV p)
             d->lost=TRUE;
             return FALSE;
         }
-        d->ops->release(d,s);
+        if (!d->ops->release(d,s)) { d->lost=TRUE; return FALSE; }
         j19_zero(s,sizeof *s);
     }
     d->used=0;

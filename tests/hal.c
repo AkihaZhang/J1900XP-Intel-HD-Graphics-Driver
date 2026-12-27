@@ -44,7 +44,7 @@ static BOOL allocate(j19_device *d,j19_surface *s)
         goto fail_pin;
     }
     s->image.handle=h;
-    s->offset=0x10000+i*SLOT_BYTES;
+    s->offset=0x10000+i*SLOT_BYTES+(fault==19);
     j19_zero(pixels[i],s->bytes);
     if (s->buffer_kind) j19_zero(frozen[i],s->bytes);
     ++live;
@@ -55,26 +55,30 @@ fail_bind:
     j19_gtt_release(d->arena,h);
     return FALSE;
 }
-static void release(j19_device *d,j19_surface *s)
+static BOOL release(j19_device *d,j19_surface *s)
 {
     j19_gtt_handle h=s->image.handle;
+    if (fault==17 || fault==19) return FALSE;
     if (!live || j19_gtt_unpin(d->arena,h) || j19_gtt_unbind(d->arena,h) ||
         j19_gtt_release(d->arena,h)) ++bad;
     else --live;
+    return TRUE;
 }
-static ULONG_PTR map(j19_device *d,j19_surface *s,ULONG_PTR base,DWORD flags)
+static ULONG_PTR map(j19_device *d,j19_surface *s,ULONG_PTR base,DWORD flags,const j19_dd_rect *r)
 {
-    (void)flags;
+    (void)flags; (void)r;
     if (!pid || pid!=s->owner || base!=process_base) return 0;
     ++maps;
-    return fault==3 ? 0x90000000u : (ULONG_PTR)pixels[index_of(d,s)];
+    return (fault==3 || fault==20) ? 0x90000000u : (ULONG_PTR)pixels[index_of(d,s)];
 }
-static void unmap(j19_device *d,j19_surface *s)
+static BOOL unmap(j19_device *d,j19_surface *s)
 {
+    if (fault==16 || fault==20) return FALSE;
     if (!maps) ++bad;
     else --maps;
     unsigned i=index_of(d,s);
     if (s->buffer_kind && s->locked) j19_copy(frozen[i],pixels[i],s->bytes);
+    return TRUE;
 }
 static const unsigned char *buffer_copy(j19_device *d,j19_surface *s)
 {
@@ -196,11 +200,13 @@ bind_error:
     j19_gtt_release(d->arena,*h);
     return FALSE;
 }
-static void release_page(j19_device *d,j19_gtt_handle h)
+static BOOL release_page(j19_device *d,j19_gtt_handle h)
 {
+    if (fault==18) return FALSE;
     if (!pages || j19_gtt_unpin(d->arena,h) || j19_gtt_unbind(d->arena,h) ||
         j19_gtt_release(d->arena,h)) ++bad;
     else --pages;
+    return TRUE;
 }
 static HRESULT prepare_plan(j19_device *d,const j19_plan *plans,unsigned n)
 {

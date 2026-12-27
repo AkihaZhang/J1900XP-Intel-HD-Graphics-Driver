@@ -41,11 +41,13 @@ typedef struct {
      * Do not install PTEs. HAL manages the additional residency pin.
      * On failure roll back completely. On release invalidate CPU aliases. */
     BOOL (*allocate)(j19_device *,j19_surface *);
-    void (*release)(j19_device *,j19_surface *);
+    /* A failed release or unmap retains ownership for a later stop retry.
+     * The implementation must tolerate retry after a partial teardown. */
+    BOOL (*release)(j19_device *,j19_surface *);
     /* Validate process and mapping lifetime. Return surface start in USER
      * space or zero. Never pass a kernel address back to the runtime. */
-    ULONG_PTR (*map)(j19_device *,j19_surface *,ULONG_PTR,DWORD);
-    void (*unmap)(j19_device *,j19_surface *);
+    ULONG_PTR (*map)(j19_device *,j19_surface *,ULONG_PTR,DWORD,const j19_dd_rect *);
+    BOOL (*unmap)(j19_device *,j19_surface *);
     /* Prepare private storage only. No callbacks below may publish work
      * before post(). An uncertain post quarantines the device and pins. */
     HRESULT (*blt)(j19_device *,j19_surface *,j19_surface *,const j19_job *);

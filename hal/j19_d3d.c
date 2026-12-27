@@ -44,8 +44,11 @@ BOOL j19_d3d_retire(j19_device *d)
             d->lost=TRUE;
             return FALSE;
         }
+        if (!r->release(d,h)) {
+            d->lost=TRUE;
+            return FALSE;
+        }
         --r->pages;
-        r->release(d,h);
     }
     r->count=0;
     d->held=0;

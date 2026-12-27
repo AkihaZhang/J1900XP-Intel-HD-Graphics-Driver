@@ -83,6 +83,34 @@ class Residency(unittest.TestCase):
             d.control(4)
             d.close()
             assert d.summary()[1:]==(0,0) and d.table()[:2]==(CLOSED,0)
+    def test_failed_release_retry(self):
+        for fault in (16,17,18,19,20):
+            d=Device()
+            if fault==19:
+                d.control(4,fault)
+                assert d.create(0)==LOST and not d.stats()[3]
+            elif fault==18:
+                c=d.new()
+                assert d.draw(c,STATES+TRI)==(0,0)
+                d.control(4,fault)
+                assert d.step()==LOST and d.summary()[1:]==(1,1)
+            else:
+                assert not d.create(0)
+                if fault==16: assert not d.lock(0)[0]
+                d.control(4,fault)
+                if fault==16: assert d.unlock(0)==LOST
+                if fault==17: assert d.destroy(0)==LOST
+                if fault==20: assert d.lock(0)[0]==LOST
+            assert d.status(0)==LOST
+            for _ in range(2):
+                d.disable_once()
+                assert d.stats()[:2]==(1,int(fault in (16,20)))
+                assert d.stats()[4:]==(1,0)
+                if fault==18: assert d.summary()[1:]==(1,1)
+            d.control(4,0)
+            d.close()
+            assert d.summary()[1:]==(0,0) and d.table()[:2]==(CLOSED,0)
+
     def test_failed_surface_revoke(self):
         d=Device()
         assert not d.create(0)
