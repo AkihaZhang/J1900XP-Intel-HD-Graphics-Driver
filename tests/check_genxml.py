@@ -82,11 +82,13 @@ def decode(tables, data, textured=False):
             e=structs[name]
             result.setdefault(name,[]).append(unpack(structs,e,data[off:off+4*int(e.get('length'))]))
     cursor = 4096
+    order=[]
     while cursor < 8192:
         word = int.from_bytes(data[cursor:cursor+4],'little')
         e = commands.get(word & 0xffff0000)
         assert e is not None, (hex(word),hex(cursor))
         name = e.get('name')
+        order.append(name)
         n = int(e.get('length') or ((word&255)+int(e.get('bias'))))
         assert n > 0 and cursor+4*n<=8192
         result.setdefault(name,[]).append(unpack(structs,e,data[cursor:cursor+4*n]))
@@ -94,6 +96,15 @@ def decode(tables, data, textured=False):
         if name=='MI_BATCH_BUFFER_END':
             break
     assert 'MI_BATCH_BUFFER_END' in result and not any(data[cursor:])
+    pc='PIPE_CONTROL'
+    assert order[:4]==[pc,pc,'PIPELINE_SELECT','STATE_BASE_ADDRESS']
+    ps=order.index('3DSTATE_PUSH_CONSTANT_ALLOC_PS')
+    assert order[ps+1:ps+3]==[pc,'3DSTATE_URB_VS']
+    assert order[-3:]==['3DPRIMITIVE',pc,'MI_BATCH_BUFFER_END']
+    depth=order.index('3DSTATE_DEPTH_BUFFER')
+    assert order[depth-3:depth]==[pc]*3
+    for stage in ('VS','HS','DS','GS','PS'):
+        assert ps<order.index('3DSTATE_CONSTANT_'+stage)<len(order)-3
     return result
 
 
@@ -170,8 +181,23 @@ def validate(tables,data,textured=False,screen=False):
     check('3DPRIMITIVE','Primitive Topology Type',4)
     check('3DPRIMITIVE','Vertex Count Per Instance',3)
     check('3DPRIMITIVE','Instance Count',1)
-    check('PIPE_CONTROL','Render Target Cache Flush Enable',1)
-    check('PIPE_CONTROL','Instruction Cache Invalidate Enable',1,1)
+    assert len(decoded['PIPE_CONTROL'])==8
+    for i in range(8):
+        check('PIPE_CONTROL','Command Streamer Stall Enable',1,i)
+        check('PIPE_CONTROL','Stall At Pixel Scoreboard',int(i in (1,3)),i)
+        check('PIPE_CONTROL','Render Target Cache Flush Enable',int(i in (0,7)),i)
+        check('PIPE_CONTROL','DC Flush Enable',int(i in (0,7)),i)
+        check('PIPE_CONTROL','Depth Cache Flush Enable',int(i in (0,2,5,7)),i)
+        check('PIPE_CONTROL','Depth Stall Enable',int(i in (4,6)),i)
+        for fld in ('Texture Cache Invalidation','Constant Cache Invalidation',
+                    'VF Cache Invalidation','State Cache Invalidation','Instruction Cache Invalidate'):
+            check('PIPE_CONTROL',fld+' Enable',int(i==1),i)
+        check('PIPE_CONTROL','TLB Invalidate',int(i==7),i)
+        check('PIPE_CONTROL','Post Sync Operation',int(i==7),i)
+        check('PIPE_CONTROL','LRI Post Sync Operation',0,i)
+        if i!=7:
+            check('PIPE_CONTROL','Address',0,i)
+            check('PIPE_CONTROL','Immediate Data',0,i)
     check('PIPE_CONTROL','Destination Address Type',1,-1)
     check('PIPE_CONTROL','Post Sync Operation',1,-1)
     check('PIPE_CONTROL','Address',0x101000,-1)
@@ -185,8 +211,10 @@ if __name__=='__main__':
     data=Path(sys.argv[2]).read_bytes()
     count=validate(tables,data)
     # Reserved field, invalid length, omitted MOCS, wrong primitive or fence, overfetch.
-    for byte,bit in [(0x80,1),(4096,1),(4096+4*13+1,1),(4096+4*232,1),
-                     (4096+4*241,1),(12287,128)]:
+    checks=[(0x80,1),(4096,1),(4096+4*13+1,1),(4096+4*237,1),
+            (4096+4*246,1),(12287,128),(4096+4*43+2,16),(4096+4*244+2,4),
+            (4096+4*244+1,32),(4096+4*6+1,4)]
+    for byte,bit in checks:
         bad=bytearray(data)
         bad[byte]^=bit
         try:
@@ -194,7 +222,7 @@ if __name__=='__main__':
         except AssertionError:
             continue
         sys.exit(f"accepted altered packet at {byte}")
-    print(f'PASS: Mesa Gen7 XML, {count} commands, {len(STATES)} indirect states and 6 negative controls')
+    print(f'PASS: Mesa Gen7 XML, {count} commands, {len(STATES)} indirect states and {len(checks)} negative controls')
 
     if len(sys.argv)>=4:
         tex=Path(sys.argv[3]).read_bytes()

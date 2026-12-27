@@ -2,7 +2,7 @@
 typedef unsigned U;
 enum {
     PC=0x7a000003, CS_STALL=1u<<20, SCOREBOARD=1u<<1,
-    Z_STALL=1u<<13, Z_FLUSH=1u, WRITE_QW=1u<<14, GLOBAL=1u<<24,
+    Z_STALL=1u<<13, Z_FLUSH=1u, WRITE_QW=1u<<14, GLOBAL=1u<<24, TLB=1u<<18,
     FLUSH=(1u<<12)|(1u<<7)|(1u<<5)|Z_FLUSH,
     INVALIDATE=(1u<<11)|(1u<<10)|(1u<<4)|(1u<<3)|(1u<<2)
 };
@@ -53,13 +53,13 @@ int j19_engine_blt_op(const j19_gtt_arena *a,U op,const j19_dd_surface *dst,cons
 
 /* Only compile-time, known command lengths enter packet(). Leave margin for
  * the final flush and MI_BATCH_BUFFER_END. No client-supplied DWORD stream. */
-enum { PREFIX=10+1+10+5+6+10+8+28+18+27+15+16,
+enum { PREFIX=10+1+10+5+6+10+5+8+28+18+27+15+16,
        BODY=J19_PIPE_WORDS-6, SUFFIX=5+1 };
 _Static_assert(PREFIX+BODY+SUFFIX<=J19_BATCH_WORDS,"batch capacity");
-static void compose(j19_batch *b,const j19_job *job)
+static U compose(U *dw,const j19_pipe_fragment *pipe,const j19_job *job)
 {
-    U *p=b->dw,base=b->pipe.base,limit=base+4096,body=b->pipe.count-6;
-    const U *v=b->pipe.dw;
+    U *p=dw,base=pipe->base,limit=base+4096,body=pipe->count-6;
+    const U *v=pipe->dw;
     zero(p,J19_BATCH_WORDS);
     /* Write flush must complete BEFORE read invalidation, which happens
      * at parse time. The stall also precedes state-cache invalidation. */
@@ -78,6 +78,9 @@ static void compose(j19_batch *b,const j19_job *job)
     /* First 8 KiB reserved for push constants, only VS uses them.
      * 64 entries of 128 B from 8..16 KiB, no tessellation or GS. */
     for (U i=0;i<5;i++) p=packet(p,0x79120000+(i<<16),i?0:8);
+    /* VLV 2b p.116 explicitly requests a stall after the PS allocation.
+     * Include it even with a zero PS allocation, before any URB changes. */
+    p=packet(p,PC,CS_STALL|SCOREBOARD);
     p=packet(p,0x78300000,0x02010040);
     for (U i=1;i<4;i++) p=packet(p,0x78300000+(i<<16),2u<<25);
     /* Reissue constant state for disabled stages and PS. */
@@ -88,7 +91,7 @@ static void compose(j19_batch *b,const j19_job *job)
     /* Binding tables and samplers after a base change. PS BT in v[6]. */
     for (U i=0;i<4;i++) p=packet(p,0x78260000+(i<<16),0);
     for (U i=0;i<4;i++) p=packet(p,0x782b0000+(i<<16),0);
-    p=packet(p,0x782f0000,b->pipe.count==J19_PIPE_WORDS ? J19_SAMPLER : 0);
+    p=packet(p,0x782f0000,pipe->count==J19_PIPE_WORDS ? J19_SAMPLER : 0);
     p=packet(p,0x781b0005,0); /* HS */
     p=packet(p,0x781c0002,0); /* TE */
     p=packet(p,0x781d0004,0); /* DS */
@@ -104,9 +107,11 @@ static void compose(j19_batch *b,const j19_job *job)
     p=packet(p,0x78040001,0);
     copy(p,v+6,body); p+=body;
     p[2]=job->address; p[3]=job->serial; p[4]=job->epoch;
-    p=packet(p,PC,CS_STALL|GLOBAL|FLUSH|WRITE_QW);
+    /* VLV 7 p.24 option 2: a render target may become a texture in the
+     * next batch. Order writeback and the fence before subsequent reads. */
+    p=packet(p,PC,CS_STALL|GLOBAL|FLUSH|WRITE_QW|TLB);
     *p++=0x05000000;
-    b->count=(U)(p-b->dw);
+    return (U)(p-dw);
 }
 int j19_engine_render(const j19_gtt_arena *a,const j19_dd_surface *rt,
                       j19_gtt_handle storage,j19_gtt_handle status,U mode,U urb_kb,U seq,
@@ -123,7 +128,7 @@ int j19_engine_render(const j19_gtt_arena *a,const j19_dd_surface *rt,
     job->ring[0]=0x18800000; /* MI_BATCH_BUFFER_START, GGTT */
     job->ring[1]=s.gpu_base+4096;
     zero(job->ring+2,J19_INLINE-2);
-    compose(b,job);
+    b->count=compose(b->dw,&b->pipe,job);
     return 1;
 }
 int j19_engine_image(const j19_gtt_arena *a,j19_gtt_handle storage,const j19_batch *b,
@@ -139,8 +144,14 @@ int j19_engine_image(const j19_gtt_arena *a,j19_gtt_handle storage,const j19_bat
         b->count!=PREFIX+b->pipe.count-6+SUFFIX || b->dw[b->count-1]!=0x05000000 ||
         b->dw[b->count-2]!=job->epoch || b->dw[b->count-3]!=job->serial ||
         b->dw[b->count-4]!=job->address) return 0;
+    /* Regenerate the stream in CPU-only scratch before publication. The
+     * private pipe and inline command copy must agree word for word. */
+    if (compose(out+1024,&b->pipe,job)!=b->count) return 0;
+    for (U i=0;i<b->count;i++) if (out[1024+i]!=b->dw[i]) {
+        zero(out+1024,J19_BATCH_WORDS);
+        return 0;
+    }
     copy(out,b->pipe.page,1024);
-    copy(out+1024,b->dw,b->count);
     zero(out+1024+b->count,2048-b->count);
     return 1;
 }

@@ -51,7 +51,7 @@ static void build(void)
     CHECK(fill.engine==J19_BCS && fill.address==0x101040 && fill.length==10);
     CHECK(fill.ring[6]==0x13004002 && fill.ring[7]==0x101044);
     CHECK(draw.engine==J19_RCS && draw.address==0x101000 && draw.length==2);
-    CHECK(draw.ring[1]==0x105000 && batch.count==244);
+    CHECK(draw.ring[1]==0x105000 && batch.count==249);
     memset(image,0xa5,sizeof image);
     CHECK(!j19_engine_image(&a,storage,&batch,&draw,image,J19_DRAW_STORAGE-1));
     CHECK(image[0]==0xa5a5a5a5);
@@ -65,13 +65,20 @@ static void build(void)
     CHECK(dw[12]==0x104111 && dw[15]==0x104101);
     CHECK(dw[13]==0x104101 && dw[14]==dw[13] && dw[16]==dw[13]);
     CHECK(dw[18]==0x105001 && dw[20]==dw[18]);
-    CHECK(dw[231]==0x7b000005 && dw[239]==0x011050a1 && dw[240]==0x101000);
-    CHECK(dw[241]==2 && dw[242]==77 && dw[243]==0x05000000);
-    for (U i=0;i<4;i++) {
-        batch.dw[243-i]^=1;
+    CHECK(dw[40]==0x79160000 && dw[42]==0x7a000003 && dw[43]==0x100002);
+    CHECK(dw[47]==0x78300000 && dw[236]==0x7b000005 && dw[244]==0x011450a1);
+    CHECK(dw[245]==0x101000 && dw[246]==2 && dw[247]==77 && dw[248]==0x05000000);
+    for (U i=0;i<batch.count;i++) {
+        batch.dw[i]^=1;
         CHECK(!j19_engine_image(&a,storage,&batch,&draw,image,J19_DRAW_STORAGE));
-        batch.dw[243-i]^=1;
+        batch.dw[i]^=1;
     }
+    for (U i=0;i<batch.pipe.count;i++) {
+        batch.pipe.dw[i]^=1u<<31;
+        CHECK(!j19_engine_image(&a,storage,&batch,&draw,image,J19_DRAW_STORAGE));
+        batch.pipe.dw[i]^=1u<<31;
+    }
+    CHECK(j19_engine_image(&a,storage,&batch,&draw,image,J19_DRAW_STORAGE));
 }
 static void screen_fixture(const char *path,j19_dp2_draw v,const j19_texture *t)
 {
@@ -130,7 +137,7 @@ static void textured(const char *path,const char *screen)
         t=old; v=saved;
     }
     CHECK(RUN_TEX());
-    CHECK(draw.engine==J19_RCS && batch.count==246);
+    CHECK(draw.engine==J19_RCS && batch.count==251);
     CHECK(batch.pipe.dw[74]==0x14018 && batch.pipe.dw[76]==0x104647);
     CHECK(batch.pipe.dw[78]==0x78090005 && batch.pipe.dw[83]==0x02850010);
     CHECK(batch.pipe.dw[84]==0x11230000 && batch.pipe.dw[85]==0x7b000005);

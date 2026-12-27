@@ -90,7 +90,9 @@ class D3D(Hal):
         assert self.get(job+20,2)==(0x18800000,base+4096)
         assert self.control(9,i)==1
         assert self.uc.mem_read(OUT,4096)==page
-        batch=self.get(OUT+4096,154+count)
+        batch=self.get(OUT+4096,159+count)
+        assert batch[40:47]==(0x79160000,0,0x7a000003,0x100002,0,0,0)
+        assert batch[-6:-4]==(0x7a000003,0x11450a1)
         k=batch.index(0x782f0000)
         assert batch[k+1]==(0x740 if count==92 else 0)
         assert batch[-4:]==(addr,seq,epoch,0x05000000)
