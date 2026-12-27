@@ -66,3 +66,18 @@ cc -std=c11 -pedantic -Wall -Wextra -Werror -O2 j19_dp2.c test_dp2.c -o test_dp2
 裁剪矩形可大于视口，必须位于目标内。绘制只改变覆盖范围，保留视口变换。切换目标会把裁剪矩形恢复到整个新目标。清除操作遵守 COMPUTERECTS 与裁剪开关。空交集跳过清除，绘制用 Xmin 大于 Xmax 的空矩形。
 
 字段取自微软 [D3D9 渲染状态](https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3drenderstatetype)、[裁剪规则](https://learn.microsoft.com/en-us/windows/win32/direct3d9/scissor-test)、[DP2CLEAR](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2clear)，以及 Intel [VLV 2d 第 26、50 页](https://cdrdv2-public.intel.com/690878/intel-os-gfx-prm-vol2-cmd-ref-structures.pdf#page=26)、[2b 第 180 页](https://cdrdv2-public.intel.com/690874/intel-os-gfx-prm-vol2-cmd-ref-instructions.pdf#page=180)与[第 7 卷第 408 页](https://cdrdv2-public.intel.com/690890/intel-os-gfx-prm-vol7-3d-media-gpgpu.pdf#page=408)。
+
+## 多三角形绘制
+
+`j19_dp2_decode_groups` 在验证与回放两遍中以相同规则把一条 DP2 命令分成多组。每组保留第一个事件的完整状态，其余三角形只保留顶点和 UV。命令之间、清屏前后不合并。每个条带重新确定奇偶绕序，每个扇形重新选中心。超过容量时回退整个事务。
+
+每次调用最多使用 16 组。一组三角形可用状态页后半段的 2048 字节。以下为单条绘制命令且无其他作业时的容量上限。
+
+| 布局 | 每组三角形 | 每次调用的三角形 |
+|---|---:|---:|
+| XYZ + DIFFUSE | 42 | 672 |
+| XYZRHW + DIFFUSE | 34 | 544 |
+| XYZ + DIFFUSE + TEX1 | 28 | 448 |
+| XYZRHW + DIFFUSE + TEX1 | 24 | 384 |
+
+每组生成一条顺序 TRILIST。程序只打包和提交驱动创建的副本，用户缓冲释放后仍可独立核对。没有测量实际帧率。

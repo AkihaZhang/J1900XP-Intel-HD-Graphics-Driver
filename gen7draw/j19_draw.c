@@ -52,26 +52,24 @@ static int valid_screen(const j19_dp2_vertex *v)
         v->rhw>=0x37800000u && v->rhw<=0x47800000u;
 }
 
-static int encode(const j19_dp2_triangle *triangle, const U (*uv)[2],U screen,
-                  const j19_draw_region *region, U *dw, B *vertices)
+static int validate(const j19_dp2_vertex *vtx,const U (*uv)[2],U screen)
 {
-    U i, start, stride = (uv ? J19_TEX_STRIDE : J19_DRAW_STRIDE)+4*screen;
-    U fvf=screen?J19_XYZRHW_DIFFUSE:J19_XYZ_DIFFUSE;
-    if (!within_region(region, 3 * stride)) return J19_DRAW_RANGE;
-    if (triangle->fvf != (fvf|(uv?0x100u:0u)))
-        return J19_DRAW_FORMAT;
+    U i;
     for (i = 0; i < 3; ++i) {
-        const j19_dp2_vertex *v = &triangle->v[i];
+        const j19_dp2_vertex *v = vtx+i;
         if ((uv && (!finite_xyz(uv[i][0]) || !finite_xyz(uv[i][1]))) ||
             (screen?!valid_screen(v):v->rhw || !finite_xyz(v->x) ||
                 !finite_xyz(v->y) || !finite_xyz(v->z)))
             return J19_DRAW_VERTEX;
     }
 
-    /* The DP2 offsets describe the source stream, never GPU addresses. */
-    start = region->gpu_base + region->byte_offset;
+    return J19_DRAW_OK;
+}
+static void pack(const j19_dp2_vertex *vtx,const U (*uv)[2],U screen,U stride,B *vertices)
+{
+    U i;
     for (i = 0; i < 3; ++i) {
-        const j19_dp2_vertex *v = &triangle->v[i];
+        const j19_dp2_vertex *v = vtx+i;
         B *p = vertices + i * stride;
         little32(p, v->x);
         little32(p + 4, v->y);
@@ -87,6 +85,36 @@ static int encode(const j19_dp2_triangle *triangle, const U (*uv)[2],U screen,
             little32(p + 20, uv[i][1]);
         }
     }
+
+}
+
+/* Only the additional triangles. Validate the whole slice before storing.
+ * The caller already has the first payload and its VF layout. */
+int j19_draw_more(U fvf,const j19_dp2_payload *more,U n,B *out,U bytes)
+{
+    U stride=j19_fvf_stride(fvf),screen=j19_screen_space(fvf);
+    if (!stride) return J19_DRAW_FORMAT;
+    if (!n || !out || !more) return J19_DRAW_ARGUMENT;
+    if (n>=J19_GROUP_BYTES/(3*stride) || n>bytes/(3*stride)) return J19_DRAW_CAPACITY;
+    for (U i=0;i<n;i++)
+        if (validate(more[i].v,stride>=24?more[i].uv:0,screen)) return J19_DRAW_VERTEX;
+    for (U i=0;i<n;i++)
+        pack(more[i].v,stride>=24?more[i].uv:0,screen,stride,out+i*3*stride);
+    return J19_DRAW_OK;
+}
+
+static int encode(const j19_dp2_triangle *triangle, const U (*uv)[2],U screen,
+                  const j19_draw_region *region, U *dw, B *vertices)
+{
+    U start, stride = (uv ? J19_TEX_STRIDE : J19_DRAW_STRIDE)+4*screen;
+    U fvf=screen?J19_XYZRHW_DIFFUSE:J19_XYZ_DIFFUSE;
+    if (!within_region(region, 3 * stride)) return J19_DRAW_RANGE;
+    if (triangle->fvf != (fvf|(uv?0x100u:0u)))
+        return J19_DRAW_FORMAT;
+    if (validate(triangle->v,uv,screen)) return J19_DRAW_VERTEX;
+    pack(triangle->v,uv,screen,stride,vertices);
+    /* The DP2 offsets describe the source stream, never GPU addresses. */
+    start = region->gpu_base + region->byte_offset;
 
     /* 3DSTATE_VERTEX_BUFFERS: per-vertex linear VB0, update addresses.
      * MOCS 1 selects L3, leaves CPU snooping to the GTT entry on VLV.

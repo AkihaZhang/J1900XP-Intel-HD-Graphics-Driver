@@ -25,6 +25,7 @@ for test, sources in {
     'pipe': ['gtt/j19_gtt.c','dp2/j19_dp2.c','gen7draw/j19_target.c','gen7draw/j19_draw.c',
              'gen7pipe/j19_pipe.c','gen7pipe/test_pipe.c'],
     'buffers': ['dp2/j19_dp2.c','dp2/test_buffers.c'],
+    'groups': ['dp2/j19_dp2.c','dp2/test_groups.c'],
     'dp2': ['dp2/j19_dp2.c','dp2/test_dp2.c'],
     'draw': ['dp2/j19_dp2.c','gen7draw/j19_draw.c','gen7draw/test_draw.c']
 }.items():
@@ -32,7 +33,8 @@ for test, sources in {
     run(*compiler,'-std=c11','-O2','-Wall','-Wextra','-Werror',*extra,*sources,'-o',target)
     fixtures=[f'build/{test}.fixture'] if test in ('pipe','engine') else []
     if test=='engine':
-        engine_fixtures=fixtures+['build/texture.fixture','build/screen.fixture','build/screen_tex.fixture']
+        engine_fixtures=fixtures+['build/texture.fixture','build/screen.fixture',
+                                  'build/screen_tex.fixture','build/group.fixture']
         fixtures=engine_fixtures
     run(target,*fixtures)
 if os.environ.get("J19_GENXML"):
@@ -40,7 +42,8 @@ if os.environ.get("J19_GENXML"):
 for script in ['compat/check_xp.py','compat/test_chain.py','compat/test_kernel.py','preflight/test_preflight.py',
                'tests/test_driver.py','tests/test_blit.py','tests/test_tools.py','tests/test_hal.py',
                'tests/test_ddraw.py','tests/test_d3dhal.py','tests/test_buffers.py','tests/test_resident.py','tests/test_eu.py',
-               'tests/test_screen.py','tests/test_pixel.py','tests/test_trace.py','tests/test_scene.py','vbecheck/test_vbe.py']:
+               'tests/test_screen.py','tests/test_pixel.py','tests/test_groups.py',
+               'tests/test_trace.py','tests/test_scene.py','vbecheck/test_vbe.py']:
     run(sys.executable,script)
 inf=Path('build/j19.inf').read_text('ascii')
 assert 'Models,NTx86.5.1,NTx86.5.2' in inf

@@ -52,4 +52,6 @@ typedef struct {
 } j19_screen_fragment;
 int j19_draw_screen(const j19_dp2_draw *,const j19_draw_region *,
                     j19_screen_fragment *,j19_u32 capacity_bytes);
+int j19_draw_more(j19_u32 fvf,const j19_dp2_payload *more,j19_u32 count,
+                  unsigned char *out,j19_u32 bytes);
 #endif

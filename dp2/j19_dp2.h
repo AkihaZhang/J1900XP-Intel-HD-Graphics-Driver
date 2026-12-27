@@ -230,4 +230,23 @@ int j19_dp2_decode_resources(j19_dp2_context *,const unsigned char *,j19_u32,
                              const unsigned char *,j19_u32,j19_u32,
                              const j19_dp2_resources *,j19_dp2_event *,
                              j19_u32,j19_u32 *,j19_u32 *);
+
+/* Driver-private compact form, for solid triangles only. Each group holds
+ * one shared state from a single DP2 command and at most 2 KiB of packed VF
+ * data. The first triangle (or one clear) is a normal event. The remaining
+ * triangles have no user addresses, render state or GPU commands. */
+enum { J19_GROUP_BYTES=2048, J19_GROUP_MAX=J19_GROUP_BYTES/(3*16) };
+typedef struct j19_dp2_payload {
+    j19_dp2_vertex v[3];
+    j19_u32 uv[3][2];
+} j19_dp2_payload;
+typedef struct j19_dp2_group {
+    j19_dp2_event first;
+    j19_u32 triangles; /* 0 for a clear */
+    j19_dp2_payload more[J19_GROUP_MAX-1];
+} j19_dp2_group;
+int j19_dp2_decode_groups(j19_dp2_context *,const unsigned char *,j19_u32,
+                          const unsigned char *,j19_u32,j19_u32,
+                          const j19_dp2_resources *,j19_dp2_group *,
+                          j19_u32,j19_u32 *,j19_u32 *);
 #endif

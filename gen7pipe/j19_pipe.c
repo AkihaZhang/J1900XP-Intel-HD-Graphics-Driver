@@ -9,7 +9,8 @@ _Static_assert(J19_VS+sizeof diffuse_vs<=J19_PS && J19_PS+sizeof diffuse_ps<=J19
                sizeof modulate_vs==sizeof diffuse_vs && sizeof modulate_ps==12*16 &&
                sizeof modulate_rgb_ps==sizeof modulate_ps && J19_PS+sizeof modulate_ps<=J19_VB &&
                J19_VB+J19_RHW_BYTES<=J19_TEXTURE && J19_TEXTURE+32<=J19_SAMPLER &&
-               J19_SAMPLER+64<=4096,"state page overflow");
+               J19_SAMPLER+64<=J19_GROUP_VB && J19_GROUP_VB+J19_GROUP_BYTES<=4096,
+               "state page overflow");
 
 static void words(U *dst,const U *source,U n)
 {
@@ -95,9 +96,10 @@ static void sampler(U *p,const j19_texture *t,U address,const j19_dp2_texture *t
         (min*0x2a000u)|(mag*0x54000u);
 }
 
-int j19_pipe_with_texture(const j19_gtt_arena *a,const j19_dd_surface *rt,
-                          const j19_texture *tex,j19_gtt_handle page,U mode,
-                          const j19_dp2_draw *d,j19_pipe_fragment *out,U bytes)
+static int encode(const j19_gtt_arena *a,const j19_dd_surface *rt,
+                  const j19_texture *tex,j19_gtt_handle page,U mode,
+                  const j19_dp2_draw *d,const j19_dp2_payload *more,U n,
+                  j19_pipe_fragment *out,U bytes)
 {
     j19_gtt_region state;
     j19_draw_region vb;
@@ -106,7 +108,7 @@ int j19_pipe_with_texture(const j19_gtt_arena *a,const j19_dd_surface *rt,
     j19_dp2_rect coverage;
     const unsigned char *vertices;
     U blend,mask,*p,*cmd,cull,address=0,stage,screen;
-    if (!d) return 0;
+    if (!d || !n || n>J19_GROUP_MAX) return 0;
     stage=j19_stage_mode(&d->triangle.state,&d->texture);
     if (!a || !rt || !out || bytes<sizeof *out ||
         (mode!=J19_CONSTANT_RELATIVE && mode!=J19_CONSTANT_ABSOLUTE) ||
@@ -116,7 +118,9 @@ int j19_pipe_with_texture(const j19_gtt_arena *a,const j19_dd_surface *rt,
         !j19_target_encode(a,rt->handle,page,rt->width,rt->height,rt->pitch,
                            &d->viewport,&target,sizeof target)) return 0;
     vb.gpu_base=state.gpu_base; vb.mapped_bytes=state.mapped_bytes;
-    vb.gtt_bytes=state.gtt_bytes; vb.byte_offset=J19_VB;
+    U one=3*j19_fvf_stride(d->triangle.fvf);
+    if (n*one>J19_GROUP_BYTES) return 0;
+    vb.gtt_bytes=state.gtt_bytes; vb.byte_offset=n>1?J19_GROUP_VB:J19_VB;
     screen=j19_screen_space(d->triangle.fvf);
     if ((d->extra.known&J19_HAS_SCISSORTEST) &&
         !j19_scissor_valid(&d->extra.scissor,rt->width,rt->height)) return 0;
@@ -140,10 +144,15 @@ int j19_pipe_with_texture(const j19_gtt_arena *a,const j19_dd_surface *rt,
         vertices=draw.flat.vertices;
     }
 
-    /* Nothing above this point modifies out. All reserved fields are zero. */
-    p=out->page; cmd=out->dw; out->base=state.gpu_base;
+    /* Validate all remaining vertices before touching output. The page is
+     * driver-owned, covers 4096 bytes, and is disjoint from the snapshots. */
+    p=out->page;
+    if (n>1 && j19_draw_more(d->triangle.fvf,more,n-1,
+            (unsigned char *)p+J19_GROUP_VB+one,J19_GROUP_BYTES-one)) return 0;
+    cmd=out->dw; out->base=state.gpu_base;
     words(p,target.page,80);
-    for (U i=80;i<1024;i++) p[i]=0;
+    for (U i=80;i<J19_GROUP_VB/4;i++) p[i]=0;
+    for (U i=(J19_GROUP_VB+(n>1?n*one:0))/4;i<1024;i++) p[i]=0;
     for (U i=0;i<J19_PIPE_WORDS;i++) cmd[i]=0;
     p[J19_BLEND/4]=blend; p[J19_BLEND/4+1]=mask;
     if ((mask&(1u<<16)) && (d->extra.known&J19_HAS_ALPHAREF))
@@ -162,8 +171,7 @@ int j19_pipe_with_texture(const j19_gtt_arena *a,const j19_dd_surface *rt,
     } else {
         words(p+J19_PS/4,diffuse_ps,sizeof diffuse_ps/4);
     }
-    for (U i=0;i<3*j19_fvf_stride(d->triangle.fvf);i++)
-        ((unsigned char *)p)[J19_VB+i]=vertices[i];
+    for (U i=0;i<one;i++) ((unsigned char *)p)[vb.byte_offset+i]=vertices[i];
 
     /* Full page is the dynamic, surface and instruction base. Vertex
      * addresses remain absolute. Upper-left sample location is DX9. */
@@ -201,7 +209,22 @@ int j19_pipe_with_texture(const j19_gtt_arena *a,const j19_dd_surface *rt,
     else if (tex) words(cmd+73,draw.uv.dw,J19_TEX_WORDS);
     else words(cmd+73,draw.flat.dw,J19_DRAW_DWORDS);
     out->count=tex?J19_PIPE_WORDS:J19_PIPE_DIFFUSE;
+    cmd[76]=cmd[75]+n*one-1;
+    cmd[out->count-5]=3*n;
     return 1;
+}
+
+int j19_pipe_group(const j19_gtt_arena *a,const j19_dd_surface *rt,const j19_texture *tex,
+                   j19_gtt_handle page,U mode,const j19_dp2_group *g,j19_pipe_fragment *out,U bytes)
+{
+    if (!g || g->first.kind!=J19_DP2_DRAW) return 0;
+    return encode(a,rt,tex,page,mode,&g->first.data.draw,g->more,g->triangles,out,bytes);
+}
+int j19_pipe_with_texture(const j19_gtt_arena *a,const j19_dd_surface *rt,
+                          const j19_texture *tex,j19_gtt_handle page,U mode,
+                          const j19_dp2_draw *d,j19_pipe_fragment *out,U bytes)
+{
+    return encode(a,rt,tex,page,mode,d,0,1,out,bytes);
 }
 
 int j19_pipe_encode(const j19_gtt_arena *a,const j19_dd_surface *rt,

@@ -108,7 +108,7 @@ def decode(tables, data, textured=False):
     return result
 
 
-def validate(tables,data,textured=False,screen=False):
+def validate(tables,data,textured=False,screen=False,triangles=1):
     decoded = decode(tables,data,textured)
     def check(name, key, value, idx=0):
         if name not in decoded:
@@ -159,10 +159,11 @@ def validate(tables,data,textured=False,screen=False):
     rect=(3,9,46,54) if cutout else (0,0,63,63)
     for k,v in zip(('X Min','Y Min','X Max','Y Max'),rect):
         check('SCISSOR_RECT','Scissor Rectangle '+k,v)
-    check('VERTEX_BUFFERS','Buffer Starting Address',base+0x600)
+    vb=base+(0x600 if triangles==1 else 0x800)
+    check('VERTEX_BUFFERS','Buffer Starting Address',vb)
     pos=16 if screen else 12
     stride=pos+4+8*textured
-    check('VERTEX_BUFFERS','End Address',base+0x600+3*stride-1)
+    check('VERTEX_BUFFERS','End Address',vb+3*stride*triangles-1)
     check('VERTEX_BUFFERS','Buffer Pitch',stride)
     check('VERTEX_ELEMENTS','Source Element Offset',[0,pos]+[pos+4]*textured)
     check('VERTEX_ELEMENTS','Source Element Format',[0 if screen else 64,199]+[133]*textured)
@@ -189,7 +190,7 @@ def validate(tables,data,textured=False,screen=False):
         check('SAMPLER_STATE','Mip Mode Filter',0)
         check('SAMPLER_STATE','Non-normalized Coordinate Enable',0)
     check('3DPRIMITIVE','Primitive Topology Type',4)
-    check('3DPRIMITIVE','Vertex Count Per Instance',3)
+    check('3DPRIMITIVE','Vertex Count Per Instance',3*triangles)
     check('3DPRIMITIVE','Instance Count',1)
     assert len(decoded['PIPE_CONTROL'])==8
     for i in range(8):
@@ -215,8 +216,8 @@ def validate(tables,data,textured=False,screen=False):
     return sum(map(len,decoded.values()))-len(STATES)-3*textured
 
 if __name__=='__main__':
-    if not __debug__ or len(sys.argv) not in (3,4,6):
-        sys.exit("python tests/check_genxml.py gen7.xml engine.fixture [texture.fixture [screen.fixture screen_tex.fixture]]")
+    if not __debug__ or len(sys.argv) not in (3,4,6,7):
+        sys.exit("python tests/check_genxml.py gen7.xml engine.fixture [texture.fixture [screen.fixture screen_tex.fixture [group.fixture]]]")
     tables=index_xml(sys.argv[1])
     data=Path(sys.argv[2]).read_bytes()
     count=validate(tables,data)
@@ -246,7 +247,7 @@ if __name__=='__main__':
                 continue
             sys.exit(f"accepted altered texture state at {byte}")
         print(f'PASS: Mesa Gen7 XML, {count} commands, {len(STATES)+3} indirect states and 4 texture controls')
-    for tex,path in enumerate(sys.argv[4:]):
+    for tex,path in enumerate(sys.argv[4:6]):
         data=Path(path).read_bytes()
         count=validate(tables,data,bool(tex),True)
         probes=[(0x78120002,9,2),(0x78120002,9,128),(0x78130005,4,2),(0x78150005,4,1),
@@ -262,3 +263,16 @@ if __name__=='__main__':
                 continue
             sys.exit(f"accepted altered screen state at {at}")
         print(f'PASS: Mesa Gen7 XML, XYZRHW (TEX{tex}), {count} commands and {len(changes)} negative controls')
+    if len(sys.argv)==7:
+        data=Path(sys.argv[6]).read_bytes()
+        count=validate(tables,data,triangles=42)
+        for header,offset,bit in [(0x78080003,9,2),(0x78080003,12,4),(0x7b000005,8,1)]:
+            bad=bytearray(data)
+            at=bad.index(header.to_bytes(4,'little'),4096)+offset
+            bad[at]^=bit
+            try:
+                validate(tables,bad,triangles=42)
+            except AssertionError:
+                continue
+            sys.exit(f"accepted altered group range at {at}")
+        print(f'PASS: Mesa Gen7 XML, {count} commands, 126 vertices and 3 group range controls')

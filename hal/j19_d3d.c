@@ -234,7 +234,8 @@ static HRESULT stage(j19_context *c,unsigned n,unsigned *error)
     if (n>UINT_MAX-d->submitted) return DDERR_OUTOFMEMORY;
     if (n>J19_EVENTS || r->pages || r->count) return DDERR_WASSTILLDRAWING;
     for (unsigned i=0;i<n;i++) {
-        const j19_dp2_event *e=r->events+i;
+        const j19_dp2_group *group=r->groups+i;
+        const j19_dp2_event *e=&group->first;
         j19_plan *plan=r->plan+i;
         j19_surface *target=e->target_handle?
             resource(c,e->target_handle,DDSCAPS_3DDEVICE):c->target;
@@ -265,8 +266,8 @@ static HRESULT stage(j19_context *c,unsigned n,unsigned *error)
                 d->lost=TRUE;
                 return DDERR_SURFACELOST;
             }
-            if (!j19_engine_render(d->arena,t,*h,d->status,r->mode,r->urb_kb,
-                                   d->submitted+i+1,draw,source?&tex:NULL,&plan->batch,&plan->job)) {
+            if (!j19_engine_group(d->arena,t,*h,d->status,r->mode,r->urb_kb,
+                                  d->submitted+i+1,group,source?&tex:NULL,&plan->batch,&plan->job)) {
                 hr=DDERR_UNSUPPORTED;
                 goto rollback;
             }
@@ -324,7 +325,7 @@ static HRESULT decode(j19_context *c,const unsigned char *cmd,unsigned len,
         v->data=s->locked || !adapter->render->buffer ? NULL : adapter->render->buffer(adapter,s);
     }
     j19_copy(next,&c->dp2,sizeof *next);
-    rc=j19_dp2_decode_resources(next,cmd,len,vb,bytes,fvf,&list,r->events,J19_EVENTS,&n,error);
+    rc=j19_dp2_decode_groups(next,cmd,len,vb,bytes,fvf,&list,r->groups,J19_EVENTS,&n,error);
     j19_zero(r->views,sizeof r->views);
     if (rc==J19_DP2_NO_BUFFER || rc==J19_DP2_NO_TARGET) return DDERR_INVALIDOBJECT;
     if (rc==J19_DP2_BUFFER_BUSY) return DDERR_SURFACEBUSY;

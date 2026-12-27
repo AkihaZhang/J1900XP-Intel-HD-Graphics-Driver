@@ -85,7 +85,11 @@ class D3D(Hal):
         assert stride in ((24,28) if count==92 else (16,20))
         screen=stride in (20,28)
         assert cmds[25]==(0 if screen else 6) and cmds[27]==(1 if screen else base+0x201)
-        assert cmds[75:77]==(base+0x600,base+0x600+stride*3-1)
+        nv=cmds[-5]
+        off=0x600 if nv==3 else 0x800
+        assert nv and nv%3==0 and stride*nv<=2048
+        assert cmds[75:77]==(base+off,base+off+stride*nv-1)
+        assert not any(page[0x800 if nv==3 else off+nv*stride:])
         assert cmds[32]==0x300 and cmds[66]==0x440
         assert self.get(job+20,2)==(0x18800000,base+4096)
         assert self.control(9,i)==1
@@ -247,15 +251,17 @@ class Driver3D(unittest.TestCase):
         want=[(1,3,6),(3,4,6),(6,4,5),(4,5,7),(5,6,7),(6,9,7)]
         header=STATES+op(47,1,0x42)+op(56,1,0)
         assert d.draw(c,header+strip+fan,vertices)==(0,0)
+        assert d.summary()==(2,2,2)
         for i,ids in enumerate(want):
-            page,cmds,_=d.plan(i)
+            page,cmds,_=d.plan(i//3)
             for j,index in enumerate(ids):
-                assert page[1536+16*j:1552+16*j]==vertices[16*index:16*index+12]+bytes.fromhex('abcdefff')
-            assert cmds[84:86]==(4,3)
+                pos=0x800+16*(3*(i%3)+j)
+                assert page[pos:pos+16]==vertices[16*index:16*index+12]+bytes.fromhex('abcdefff')
+            assert cmds[84:86]==(4,9)
         assert not d.step()
         assert d.draw(c,strip+fan,vertices[:-16])==(PARAM,4+len(strip))
         assert d.draw(c,strip+op(56,1,99),vertices)==(UNPARSED,4+len(strip))
-        assert d.summary()==(6,0,0)
+        assert d.summary()==(2,0,0)
         assert d.draw(c,op(47,1,0),b'')==(0,0)
         assert d.draw(c,TRI)[0]==PARAM
         assert d.draw(c,op(47,1,0x42)+TRI)==(0,0)

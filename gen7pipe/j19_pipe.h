@@ -12,7 +12,7 @@ enum j19_constant_mode { J19_CONSTANT_RELATIVE=1, J19_CONSTANT_ABSOLUTE=2 };
 enum {
     J19_BLEND=0x140, J19_DEPTH=0x180, J19_CC=0x1c0, J19_MATRIX=0x200,
     J19_VS=0x300, J19_PS=0x440, J19_VB=0x600, J19_TEXTURE=0x700, J19_SAMPLER=0x740,
-    J19_PIPE_DIFFUSE=90, J19_PIPE_WORDS=92
+    J19_GROUP_VB=0x800, J19_PIPE_DIFFUSE=90, J19_PIPE_WORDS=92
 };
 typedef struct j19_pipe_fragment {
     unsigned page[1024];
@@ -34,4 +34,6 @@ int j19_pipe_encode(const j19_gtt_arena *arena,const j19_dd_surface *rt,
 int j19_pipe_with_texture(const j19_gtt_arena *,const j19_dd_surface *,
                           const j19_texture *,j19_gtt_handle,unsigned constant_mode,
                           const j19_dp2_draw *,j19_pipe_fragment *,unsigned bytes);
+int j19_pipe_group(const j19_gtt_arena *,const j19_dd_surface *,const j19_texture *,
+                   j19_gtt_handle,unsigned,const j19_dp2_group *,j19_pipe_fragment *,unsigned);
 #endif

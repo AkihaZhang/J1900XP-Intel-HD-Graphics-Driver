@@ -113,16 +113,19 @@ static U compose(U *dw,const j19_pipe_fragment *pipe,const j19_job *job)
     *p++=0x05000000;
     return (U)(p-dw);
 }
-int j19_engine_render(const j19_gtt_arena *a,const j19_dd_surface *rt,
-                      j19_gtt_handle storage,j19_gtt_handle status,U mode,U urb_kb,U seq,
-                      const j19_dp2_draw *draw,const j19_texture *tex,j19_batch *b,j19_job *job)
+static int render(const j19_gtt_arena *a,const j19_dd_surface *rt,
+                  j19_gtt_handle storage,j19_gtt_handle status,U mode,U urb_kb,U seq,
+                  const j19_dp2_draw *draw,const j19_dp2_group *group,const j19_texture *tex,
+                  j19_batch *b,j19_job *job)
 {
     j19_gtt_region g,s;
     if (!seq || !b || !job || urb_kb<16 || storage.slot==status.slot ||
         !grants(a,rt,status,&g) || j19_gtt_describe(a,storage,&s) ||
         s.requested_bytes<J19_DRAW_STORAGE || s.writable ||
-        (tex && tex->image.handle.slot==status.slot) ||
-        !j19_pipe_with_texture(a,rt,tex,storage,mode,draw,&b->pipe,sizeof b->pipe)) return 0;
+        (tex && tex->image.handle.slot==status.slot)) return 0;
+    if (group) {
+        if (!j19_pipe_group(a,rt,tex,storage,mode,group,&b->pipe,sizeof b->pipe)) return 0;
+    } else if (!j19_pipe_with_texture(a,rt,tex,storage,mode,draw,&b->pipe,sizeof b->pipe)) return 0;
     job->engine=J19_RCS; job->address=g.gpu_base;
     job->serial=seq; job->epoch=a->epoch; job->length=2;
     job->ring[0]=0x18800000; /* MI_BATCH_BUFFER_START, GGTT */
@@ -130,6 +133,18 @@ int j19_engine_render(const j19_gtt_arena *a,const j19_dd_surface *rt,
     zero(job->ring+2,J19_INLINE-2);
     b->count=compose(b->dw,&b->pipe,job);
     return 1;
+}
+int j19_engine_render(const j19_gtt_arena *a,const j19_dd_surface *rt,
+                      j19_gtt_handle storage,j19_gtt_handle status,U mode,U urb_kb,U seq,
+                      const j19_dp2_draw *draw,const j19_texture *tex,j19_batch *b,j19_job *job)
+{
+    return render(a,rt,storage,status,mode,urb_kb,seq,draw,0,tex,b,job);
+}
+int j19_engine_group(const j19_gtt_arena *a,const j19_dd_surface *rt,
+                     j19_gtt_handle storage,j19_gtt_handle status,U mode,U urb_kb,U seq,
+                     const j19_dp2_group *g,const j19_texture *tex,j19_batch *b,j19_job *job)
+{
+    return render(a,rt,storage,status,mode,urb_kb,seq,0,g,tex,b,job);
 }
 int j19_engine_image(const j19_gtt_arena *a,j19_gtt_handle storage,const j19_batch *b,
                      const j19_job *job,U *out,U bytes)

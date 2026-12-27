@@ -17,6 +17,7 @@ enum { TARGET = 1, COMPUTERECTS = 8 };
 typedef struct sink {
     void *out; /* null during validation */
     U events, capacity, used;
+    U per_group, fill, last_pos;
     const j19_dp2_buffer *buffers;
     U buffer_count;
     const j19_dp2_target *targets;
@@ -313,7 +314,12 @@ static int clear_rects(sink *dst, const j19_dp2_context *ctx, U pos,
         if (!j19_scissor_clip(&r,&ctx->extra)) continue;
         if (dst->used == dst->capacity) return J19_DP2_CAPACITY;
         if (dst->out) {
-            j19_dp2_event *event = (j19_dp2_event *)dst->out + dst->used;
+            j19_dp2_event *event;
+            if (dst->events==2) {
+                j19_dp2_group *g=(j19_dp2_group *)dst->out+dst->used;
+                g->triangles=0;
+                event=&g->first;
+            } else event=(j19_dp2_event *)dst->out+dst->used;
             zero_bytes(event, sizeof *event);
             event->kind = J19_DP2_CLEAR;
             event->command_offset = pos;
@@ -321,9 +327,29 @@ static int clear_rects(sink *dst, const j19_dp2_context *ctx, U pos,
             event->data.clear.argb = color;
             event->data.clear.rect = r;
         }
+        dst->fill=0;
         ++dst->used;
     }
     return J19_DP2_OK;
+}
+
+/* Each opcode has one state snapshot. Multiple records of that opcode may
+ * share the last run but order() starts over for every list/strip/fan.
+ * Capacity was bounded by UINT_MAX / sizeof(output unit) in decode(). */
+static int reserve_draws(sink *dst,U pos,U n)
+{
+    U left=(dst->fill && pos==dst->last_pos)?dst->per_group-dst->fill:0;
+    if (n>left+(dst->capacity-dst->used)*dst->per_group) return 0;
+    if (!dst->out) {
+        if (n<=left) dst->fill+=n;
+        else {
+            U last=n-left-1;
+            dst->used+=1+last/dst->per_group;
+            dst->fill=1+last%dst->per_group;
+        }
+        dst->last_pos=pos;
+    }
+    return 1;
 }
 
 /* Called only after all three vertex spans and capacity have been checked. */
@@ -331,9 +357,27 @@ static void unpack(sink *dst, const B *v, U stride, U pos, const U start[3],
                    U edges, const j19_dp2_context *ctx)
 {
     U i;
-    j19_dp2_triangle *t;
-    if (dst->events) {
-        j19_dp2_event *event = (j19_dp2_event *)dst->out + dst->used;
+    j19_dp2_triangle *t=0;
+    j19_dp2_event *event=0;
+    j19_dp2_vertex *verts=0;
+    U (*uv)[2]=0;
+    if (dst->events==2) {
+        if (!dst->fill || pos!=dst->last_pos || dst->fill==dst->per_group) {
+            ++dst->used;
+            dst->fill=0;
+            dst->last_pos=pos;
+        }
+        j19_dp2_group *g=(j19_dp2_group *)dst->out+(dst->used-1);
+        if (!dst->fill) event=&g->first;
+        else {
+            j19_dp2_payload *more=g->more+(dst->fill-1);
+            verts=more->v;
+            uv=more->uv;
+        }
+        g->triangles=++dst->fill;
+    } else if (dst->events) event=(j19_dp2_event *)dst->out+dst->used++;
+    else t=(j19_dp2_triangle *)dst->out+dst->used++;
+    if (event) {
         j19_dp2_draw *draw = &event->data.draw;
         event->kind = J19_DP2_DRAW;
         event->command_offset = pos;
@@ -341,29 +385,31 @@ static void unpack(sink *dst, const B *v, U stride, U pos, const U start[3],
         copy_bytes(&draw->extra, &ctx->extra, sizeof draw->extra);
         copy_bytes(&draw->transforms, &ctx->transforms, sizeof draw->transforms);
         copy_bytes(&draw->texture, &ctx->texture, sizeof draw->texture);
-        for (i = 0; i < 3; ++i) {
-            draw->uv[i][0] = stride >= 24 ? dword(v + start[i] + (stride-8)) : 0;
-            draw->uv[i][1] = stride >= 24 ? dword(v + start[i] + (stride-4)) : 0;
-        }
+        uv=draw->uv;
         draw->viewport = ctx->viewport;
         draw->edge_flags = edges;
         for (i = 0; i < 3; ++i) draw->vertex_offsets[i] = start[i];
         t = &draw->triangle;
-    } else {
-        t = (j19_dp2_triangle *)dst->out + dst->used;
     }
-    t->command_offset = pos;
-    t->vertex_offset = start[0];
-    t->fvf = layout(stride);
-    t->state = ctx->state;
+    if (t) {
+        t->command_offset = pos;
+        t->vertex_offset = start[0];
+        t->fvf = layout(stride);
+        t->state = ctx->state;
+        verts=t->v;
+    }
     for (i = 0; i < 3; ++i) {
         const B *p = v + start[i];
-        t->v[i].x = dword(p);
-        t->v[i].y = dword(p + 4);
-        t->v[i].z = dword(p + 8);
-        int screen=j19_screen_space(t->fvf);
-        t->v[i].rhw = screen ? dword(p + 12) : 0;
-        t->v[i].argb = dword(p + (screen ? 16 : 12));
+        verts[i].x = dword(p);
+        verts[i].y = dword(p + 4);
+        verts[i].z = dword(p + 8);
+        int screen=j19_screen_space(layout(stride));
+        verts[i].rhw = screen ? dword(p + 12) : 0;
+        verts[i].argb = dword(p + (screen ? 16 : 12));
+        if (uv) {
+            uv[i][0]=stride>=24?dword(p+stride-8):0;
+            uv[i][1]=stride>=24?dword(p+stride-4):0;
+        }
     }
 }
 
@@ -396,7 +442,6 @@ static void expand(sink *dst, const B *v, U stride, U pos, U start, U type,
             offsets[k] = start + index * stride;
         }
         unpack(dst, v, stride, pos, offsets, J19_EDGE_ALL, ctx);
-        ++dst->used;
     }
 }
 
@@ -454,7 +499,7 @@ static int indexed_primitive(sink *dst,const j19_dp2_context *ctx,U pos,U byte_m
     if (!ib->data) return J19_DP2_BUFFER_BUSY;
     if (type!=PT_LIST && type!=PT_STRIP && type!=PT_FAN) return J19_DP2_UNSUPPORTED;
     if (!count || !tris) return J19_DP2_BAD_COUNT;
-    if (tris>dst->capacity-dst->used) return J19_DP2_CAPACITY;
+    if (!reserve_draws(dst,pos,tris)) return J19_DP2_CAPACITY;
     if (byte_mode) {
         if ((first&(width-1)) || (base&3)) return J19_DP2_STREAM;
     } else {
@@ -481,7 +526,6 @@ static int indexed_primitive(sink *dst,const j19_dp2_context *ctx,U pos,U byte_m
                 return J19_DP2_VERTEX_RANGE;
         }
         if (dst->out) unpack(dst,vertices,stride,pos,offsets,J19_EDGE_ALL,ctx);
-        dst->used++;
     }
     return J19_DP2_OK;
 }
@@ -511,7 +555,8 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
                 j19_dp2_context *ctx, sink *dst, U *offset)
 {
     U at = 0;
-    dst->used = 0;
+    dst->used=dst->fill=dst->last_pos=0;
+    dst->per_group=dst->events==2?J19_GROUP_BYTES/(3*stride):1;
     while (at < n) {
         U op, count, i, records;
         int rc;
@@ -617,7 +662,7 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
             U base;
             /* One DP2STARTVERTEX followed by count + 2 indices. No padding. */
             if (count + 3 > (n - at) / 2) return J19_DP2_TRUNCATED;
-            if (count > dst->capacity - dst->used) return J19_DP2_CAPACITY;
+            if (!reserve_draws(dst,*offset,count)) return J19_DP2_CAPACITY;
             base = word(c + at);
             at += 2;
             for (i = 0; i < count + 2; ++i)
@@ -626,7 +671,6 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
             if (dst->out)
                 expand(dst, v, stride, *offset, base * stride, op == ISTRIP ? PT_STRIP : PT_FAN,
                        count, c + at, ctx);
-            else dst->used += count;
             at += 2 * (count + 2);
             continue;
         }
@@ -639,7 +683,7 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
                 step = 6;
             }
             if (count > (n - at) / step) return J19_DP2_TRUNCATED;
-            if (count > dst->capacity - dst->used) return J19_DP2_CAPACITY;
+            if (!reserve_draws(dst,*offset,count)) return J19_DP2_CAPACITY;
             for (i = 0; i < count; ++i, at += step) {
                 U j, start[3];
                 U edges = step == 8 ? word(c + at + 6) : J19_EDGE_ALL;
@@ -651,7 +695,6 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
                     start[j] = index * stride;
                 }
                 if (dst->out) unpack(dst, v, stride, *offset, start, edges, ctx);
-                ++dst->used;
             }
             continue;
         }
@@ -710,9 +753,8 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
             if (type == PT_LIST ? tris > available / 3 :
                 (available < 2 || tris > available - 2))
                 return J19_DP2_VERTEX_RANGE;
-            if (tris > dst->capacity - dst->used) return J19_DP2_CAPACITY;
+            if (!reserve_draws(dst,*offset,tris)) return J19_DP2_CAPACITY;
             if (dst->out) expand(dst, stream, stride, *offset, start, type, tris, 0, ctx);
-            else dst->used += tris;
         }
     }
     *offset = at;
@@ -724,7 +766,8 @@ static int decode(j19_dp2_context *ctx, U events, const B *commands, U command_b
                   const j19_dp2_resources *resources,
                   U *written, U *offset)
 {
-    U stride, unit = events ? sizeof(j19_dp2_event) : sizeof(j19_dp2_triangle);
+    U stride, unit = events==2 ? sizeof(j19_dp2_group) :
+        events ? sizeof(j19_dp2_event) : sizeof(j19_dp2_triangle);
     int rc;
     j19_dp2_context scratch;
     sink dst;
@@ -820,5 +863,14 @@ int j19_dp2_decode_resources(j19_dp2_context *ctx,const B *commands,U command_by
                              j19_dp2_event *out,U capacity,U *written,U *offset)
 {
     return decode(ctx,1,commands,command_bytes,vertices,vertex_bytes,
+                  fvf,out,capacity,resources,written,offset);
+}
+
+int j19_dp2_decode_groups(j19_dp2_context *ctx,const B *commands,U command_bytes,
+                          const B *vertices,U vertex_bytes,U fvf,
+                          const j19_dp2_resources *resources,
+                          j19_dp2_group *out,U capacity,U *written,U *offset)
+{
+    return decode(ctx,2,commands,command_bytes,vertices,vertex_bytes,
                   fvf,out,capacity,resources,written,offset);
 }

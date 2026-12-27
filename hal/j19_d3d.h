@@ -31,7 +31,7 @@ typedef struct j19_render {
     j19_dp2_buffer views[J19_SURFACES];
     j19_dp2_target targets[J19_SURFACES];
     j19_gtt_handle state[J19_EVENTS];
-    j19_dp2_event events[J19_EVENTS];
+    j19_dp2_group groups[J19_EVENTS];
     j19_plan plan[J19_EVENTS];
 } j19_render;
 

@@ -137,7 +137,7 @@ def tests(app):
         Scene(app,case).run(code,line)
     print('PASS: j19scene.exe x86, %d API and failure scenarios (modeled)'%len(cases))
 
-def raster(page,texture,image,covered):
+def raster(page,texture,image,covered,offset):
     # Independently model this one XY-aligned, W=1 scene, integer sample
     # centers and the D3D top-left fill rule. Never call this in the driver.
     vs=page[0x300:0x410]
@@ -146,7 +146,7 @@ def raster(page,texture,image,covered):
     matrix=struct.unpack_from('<6f',page,0xc0)
     assert matrix==(32,-32,1,32,32,0)
     raw=[((x,y,z,1.),tuple(c/255 for c in (r,g,b,a)),(s,t,0.,1.))
-         for x,y,z,r,g,b,a,s,t in struct.iter_unpack('<fff4Bff',page[0x600:0x648])]
+         for x,y,z,r,g,b,a,s,t in struct.iter_unpack('<fff4Bff',page[offset:offset+72])]
     vertices=[]
     for i in (0,2):
         output=run_vs(vs,coeff,[raw[i],raw[(i+1)%3]])
@@ -200,17 +200,17 @@ def driver(record):
         d.put(addr+y*64,pixels[y*TX_PITCH:y*TX_PITCH+8])
     texture=bytes(d.uc.mem_read(addr,192))
     assert not d.unlock(3)
-    assert d.textured(c,cmd,b'')==(0,0) and d.summary()==(3,2,3)
+    assert d.textured(c,cmd,b'')==(0,0) and d.summary()==(2,1,2)
     fill=d.plan(0)
     assert fill[2:4]==(0,0x400040) and fill[5]==BG
     image=bytearray((word(fill[5])*64+b'\xcd'*(PITCH-256))*64)
     covered=set()
-    for i in (1,2):
-        page,encoded,base=d.plan(i)
-        assert len(encoded)==92 and encoded[86:88]==(4,3)
-        assert struct.unpack_from('<I',page,0x44)[0]==fill[4]!=base
-        assert struct.unpack_from('<2I',page,0x708)==(0x10001,63)
-        raster(page,texture,image,covered)
+    page,encoded,base=d.plan(1)
+    assert len(encoded)==92 and encoded[86:88]==(4,6)
+    assert struct.unpack_from('<I',page,0x44)[0]==fill[4]!=base
+    assert struct.unpack_from('<2I',page,0x708)==(0x10001,63)
+    for i in (0,1):
+        raster(page,texture,image,covered,encoded[75]-base+72*i)
     assert covered=={(x,y) for y in range(8,56) for x in range(8,56)}
     assert image==reference()
     assert not d.step() and not d.end_context(c)

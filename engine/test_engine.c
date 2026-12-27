@@ -80,6 +80,29 @@ static void build(void)
     }
     CHECK(j19_engine_image(&a,storage,&batch,&draw,image,J19_DRAW_STORAGE));
 }
+static void group_fixture(const char *path)
+{
+    static j19_dp2_group g;
+    static j19_batch saved;
+    g.first.kind=J19_DP2_DRAW;
+    g.first.data.draw=tri;
+#define BUILD_GROUP() j19_engine_group(&a,&rt,storage,status,2,16,2,&g,NULL,&batch,&draw)
+    CHECK(!BUILD_GROUP());
+    g.triangles=43; CHECK(!BUILD_GROUP());
+    g.triangles=42;
+    for (U i=1;i<42;i++) for (U j=0;j<3;j++) g.more[i-1].v[j].argb=0xff000000|(i*3+j);
+    saved=batch;
+    g.more[40].v[2].z=0x7fc00000;
+    CHECK(!BUILD_GROUP() && !memcmp(&saved,&batch,sizeof saved));
+    g.more[40].v[2].z=0;
+    CHECK(BUILD_GROUP());
+    CHECK(j19_engine_image(&a,storage,&batch,&draw,image,J19_DRAW_STORAGE));
+    CHECK(image[1015]==0xff7d0000);
+    for (U i=1016;i<1024;i++) CHECK(!image[i]);
+    FILE *f=fopen(path,"wb");
+    CHECK(f && fwrite(image,1,J19_DRAW_STORAGE,f)==J19_DRAW_STORAGE && !fclose(f));
+#undef BUILD_GROUP
+}
 static void screen_fixture(const char *path,j19_dp2_draw v,const j19_texture *t)
 {
     v.triangle.fvf=t?J19_XYZRHW_DIFFUSE_TEX1:J19_XYZRHW_DIFFUSE;
@@ -258,6 +281,7 @@ int main(int argc,char **argv)
         CHECK(f && fwrite(image,1,J19_DRAW_STORAGE,f)==J19_DRAW_STORAGE && !fclose(f));
     }
     if (argc>=4) screen_fixture(argv[3],tri,NULL);
+    if (argc>=6) group_fixture(argv[5]);
     if (argc>=3) textured(argv[2],argc>=5?argv[4]:NULL);
     return 0;
 }
