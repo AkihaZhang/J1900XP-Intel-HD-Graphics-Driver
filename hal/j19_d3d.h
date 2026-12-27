@@ -37,6 +37,7 @@ typedef struct j19_render {
     j19_plan plan[J19_EVENTS];
 } j19_render;
 
+BOOL j19_stretch_available(j19_device *);
 BOOL j19_d3d_available(j19_device *);
 BOOL j19_d3d_attach(j19_device *);
 void j19_d3d_forget(j19_device *,j19_surface *);

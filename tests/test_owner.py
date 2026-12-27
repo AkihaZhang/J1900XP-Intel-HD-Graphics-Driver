@@ -2,9 +2,10 @@
 Only modeled hardware here. No renderer or simulated queue in the product.
 """
 import unittest
+import struct
 import pefile
 from test_driver import BIN, Image, OUT, word
-from test_hal import Hal, obj, BUSY, LOST, PARAM
+from test_hal import Hal, obj, BUSY, LOST, PARAM, INFO, UNSUPPORTED
 from test_d3dhal import STATES, VERTS, TRI, TEX, RT
 from test_buffers import Buffers, BIND, DRAW
 from test_depth import Depth
@@ -41,7 +42,16 @@ class Binding:
 
 class Board(Binding,Depth): pass
 class Indexed(Binding,Buffers): pass
-class RGB(Binding,Hal): pass
+class RGB(Binding,Hal):
+    def __init__(self,bpp,stretch=True):
+        assert bpp==2
+        self.stretch=stretch
+        super().__init__(bpp)
+        self.render=stretch  # extra sampler padding, no D3D callbacks
+        assert not any(self.get(INFO+396,5))
+    def control(self,action,arg=0):
+        if action==0 and not self.stretch: arg=16
+        return super().control(action,arg)
 
 class OwnerTest(unittest.TestCase):
     def test_isolation(self):
@@ -194,6 +204,41 @@ class OwnerTest(unittest.TestCase):
             assert d.report()[6:9]==(8,1,7)
             d.control(4,0)
             d.finish()
+
+    def test_565_stretch(self):
+        fr,to=(0,0,37,21),(3,2,77,44)
+        for enabled in (False,True):
+            d=RGB(2,enabled)
+            assert d.can(37,21,TEX)==d.can(80,44,RT)==UNSUPPORTED
+            assert not d.create(0,37,21) and not d.create(1,80,44)
+            assert not d.set_key(0,0)
+            assert d.blt(1,to,0,fr,flags=0x8000)==UNSUPPORTED
+            assert not d.stats()[2]
+            if not enabled:
+                assert d.blt(1,to,0,fr)==UNSUPPORTED and not d.stats()[2]
+                assert not d.blt(1,fr,0,fr) and not d.step()
+                d.close()
+                continue
+            # Odd height, padded rows and non-primary colors exercise all
+            # packed bits. Lock never exposes the bottom sampler padding.
+            hr,addr=d.lock(0,flags=0x20)
+            assert not hr
+            data=bytearray(128*22+64)
+            for y in range(21):
+                for x in range(37):
+                    struct.pack_into('<H',data,y*128+x*2,((37*y+x)*5671)&65535)
+            d.put(addr,bytes(data))
+            assert not d.unlock(0)
+            assert not d.blt(1,to,0,fr) and d.report()[3]==1
+            assert d.control(9,0)
+            page=bytes(d.uc.mem_read(OUT,4096))
+            src=struct.unpack_from('<I',page,0x704)[0]
+            assert d.uc.mem_read(d.gpu(src,3),len(data))==data
+            stream=d.get(OUT+4096,251)
+            pos=stream.index(0x78080003)-73
+            check_quad((page,stream[pos:pos+92],stream[12]&~4095),to,fr,37,21,data,bpp=2)
+            assert not d.step() and d.stats()[2]==1
+            d.close()
 
     def test_busy_and_wrap(self):
         d=RGB(2)

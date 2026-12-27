@@ -152,7 +152,7 @@ static unsigned footprint(j19_device *d,unsigned pitch,unsigned height,unsigned 
     if (caps&DDSCAPS_ZBUFFER) return pitch*((height+31)&~31u);
     /* A render-capable adapter can sample an ordinary DD source during
      * stretch. Reserve the final even row and extra sampler cache line. */
-    if (j19_d3d_available(d)) return pitch*((height+1)&~1u)+64;
+    if (j19_stretch_available(d)) return pitch*((height+1)&~1u)+64;
     return pitch*height;
 }
 static BOOL valid_key(j19_device *d,const DDCOLORKEY *key)
@@ -504,7 +504,7 @@ static DWORD APIENTRY blt(DD_BLTDATA *p)
         }
         if (!area(src,&p->rSrc,&from)) return HANDLED(p,DDERR_INVALIDRECT);
         stretch=from.right-from.left!=to.right-to.left || from.bottom-from.top!=to.bottom-to.top;
-        if (stretch && (op!=J19_DD_COPY || src==dst || !j19_d3d_available(d)))
+        if (stretch && (op!=J19_DD_COPY || src==dst || !j19_stretch_available(d)))
             return HANDLED(p,DDERR_UNSUPPORTED);
     } else return HANDLED(p,DDERR_UNSUPPORTED);
     if (dst->locked || (src && src->locked)) return HANDLED(p,DDERR_SURFACEBUSY);

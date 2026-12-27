@@ -28,7 +28,13 @@ int main(void)
     assert(t.page[51]==0x40200000 && t.page[52]==0x40b00000);
     assert(t.page[72]==0x20001 && t.page[73]==0x80003);
     assert(t.state_base==0x108000 && t.pointers[10]==0x003f003f);
+    assert(j19_target_color(&arena,fb,state,64,64,128,2,&r,&t,sizeof t));
+    assert(t.page[16]==0x24000000 && t.page[19]==127);
     before=t;
+    assert(!j19_target_color(&arena,fb,state,64,64,128,4,&r,&t,sizeof t));
+    assert(!j19_target_color(&arena,fb,state,64,64,128,1,&r,&t,sizeof t));
+    assert(!j19_target_color(&arena,fb,state,65,64,128,2,&r,&t,sizeof t));
+    assert(!j19_target_color(&arena,fb,state,64,161,128,2,&r,&t,sizeof t));
     for (i=0;i<sizeof t;i++) assert(!j19_target_encode(&arena,fb,state,64,64,320,&r,&t,i));
     assert(!j19_target_encode(&arena,fb,small,64,64,320,&r,&t,sizeof t));
     assert(!j19_target_encode(&arena,state,fb,64,64,320,&r,&t,sizeof t));

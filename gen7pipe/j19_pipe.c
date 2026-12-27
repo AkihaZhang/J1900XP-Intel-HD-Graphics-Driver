@@ -116,16 +116,17 @@ static int settings(const j19_dp2_draw *d,U *blend,U *mask,U stage)
     return 1;
 }
 
-/* VLV volume 5, pp.108-109. Linear 32 bpp, 4x2 alignment and
+/* VLV volume 5, pp.108-109. Linear 16/32 bpp, 4x2 alignment and
  * one extra cache line after the bottom. No implicit use of guard space. */
 static int texture_address(const j19_gtt_arena *a,const j19_texture *t,
                            const j19_dd_surface *rt,j19_gtt_handle page,U *addr)
 {
     const j19_dd_surface *s=&t->image;
     j19_gtt_region r;
+    U bpp=s->format==J19_BLT_LINEAR_RGB565?2:4;
     if (!s->width || !s->height || s->width>16384 || s->height>16384 ||
-        s->pitch<s->width*4 || s->pitch>65536 || (s->pitch&63) || t->alpha>1 ||
-        s->format!=J19_BLT_LINEAR_XRGB8888 || s->handle.slot==rt->handle.slot ||
+        s->pitch<s->width*bpp || s->pitch>65536 || (s->pitch&63) || t->alpha>1 ||
+        s->format!=rt->format || (bpp==2 && t->alpha) || s->handle.slot==rt->handle.slot ||
         s->handle.slot==page.slot || j19_gtt_describe(a,s->handle,&r) || !r.gpu_base ||
         s->pitch*((s->height+1)&~1u)+64>r.requested_bytes) return 0;
     *addr=r.gpu_base;
@@ -137,7 +138,7 @@ static void sampler(U *p,const j19_texture *t,U address,const j19_dp2_texture *t
     U *surface=p+J19_TEXTURE/4,*unit=p+J19_SAMPLER/4;
     U min=tex->min_filter-1,mag=tex->mag_filter-1;
     p[33]=J19_TEXTURE; /* BT[1] */
-    surface[0]=(1u<<29)|((t->alpha?192u:233u)<<18); /* BGRA/BGRX, linear */
+    surface[0]=(1u<<29)|((s->format==J19_BLT_LINEAR_RGB565?256u:t->alpha?192u:233u)<<18);
     surface[1]=address;
     surface[2]=((s->height-1)<<16)|(s->width-1);
     surface[3]=s->pitch-1;
@@ -187,14 +188,22 @@ static int encode(const j19_gtt_arena *a,const j19_dd_surface *rt,
     j19_dp2_rect coverage;
     const unsigned char *vertices;
     U blend,mask,*p,*cmd,cull,address=0,stage,screen,zd[4];
-    if (!d || !n || n>J19_GROUP_MAX) return 0;
+    if (!d || !rt || !n || n>J19_GROUP_MAX) return 0;
+    U rgb565=rt->format==J19_BLT_LINEAR_RGB565;
     stage=j19_pixel_mode(&d->triangle.state,&d->texture,&d->pixel);
-    if (!a || !rt || !out || bytes<sizeof *out ||
+    /* Restrict 16-bit color to the DD point-sampled screen quad.
+     * The 32-bit D3D format table and shader path are unchanged. */
+    if (rgb565 && (!tex || tex->alpha || z || n!=2 || d->extra.known ||
+        d->pixel.count || d->vertex_mode || stage!=J19_TEX_RGB ||
+        d->triangle.fvf!=J19_XYZRHW_DIFFUSE_TEX1 || d->triangle.state.zenable ||
+        d->texture.min_filter!=1 || d->texture.mag_filter!=1 ||
+        d->texture.address_u!=3 || d->texture.address_v!=3)) return 0;
+    if (!a || !out || bytes<sizeof *out ||
         (mode!=J19_CONSTANT_RELATIVE && mode!=J19_CONSTANT_ABSOLUTE) ||
-        rt->format!=J19_BLT_LINEAR_XRGB8888 || !settings(d,&blend,&mask,stage) ||
+        (!rgb565 && rt->format!=J19_BLT_LINEAR_XRGB8888) || !settings(d,&blend,&mask,stage) ||
         (tex!=0)!=(stage!=J19_DIFFUSE) ||
         j19_gtt_describe(a,page,&state) || !depth(a,rt,z,tex,page,d,zd) ||
-        !j19_target_encode(a,rt->handle,page,rt->width,rt->height,rt->pitch,
+        !j19_target_color(a,rt->handle,page,rt->width,rt->height,rt->pitch,rgb565?2:4,
                            &d->viewport,&target,sizeof target)) return 0;
     if (d->pixel.count) {
         U mask=j19_ps_mask(&d->pixel);

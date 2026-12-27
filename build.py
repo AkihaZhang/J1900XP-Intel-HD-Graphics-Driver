@@ -75,7 +75,7 @@ for src in ['dp2/j19_dp2.c','dp2/j19_ps.c','dp2/j19_vs.c','gen7/j19_blt.c','gen7
     expected={'_j19_blt_copy','_j19_blt_fill','_j19_blt_transfer','_j19_blt_key'} if src.startswith('submit/') else set()
     if src.endswith('/j19_dp2.c'): expected={'_j19_ps_compile','_j19_vs_compile'}
     if src.endswith('/j19_target.c'): expected={'_j19_gtt_describe'}
-    if src.startswith('gen7pipe/'): expected={'_j19_draw_encode','_j19_draw_textured','_j19_draw_screen','_j19_draw_more','_j19_gtt_describe','_j19_target_encode'}
+    if src.startswith('gen7pipe/'): expected={'_j19_draw_encode','_j19_draw_textured','_j19_draw_screen','_j19_draw_more','_j19_gtt_describe','_j19_target_color'}
     if src.startswith('ddraw/'):
         expected={'_j19_gtt_describe','_j19_blt_fill','_j19_blt_copy','_j19_blt_transfer','_j19_blt_key'}
     assert {line.split()[-1] for line in refs.splitlines()} == expected, refs

@@ -54,6 +54,6 @@ cc -std=c11 -O2 -Wall -Wextra -Werror ../dp2/j19_dp2.c ../dp2/j19_ps.c ../dp2/j1
 
 ## 0.2.0 新增的目标和视口状态
 
-`j19_target_encode` 从同一 GGTT 账本中两个不同且固定的句柄取得可写渲染目标和只读状态页。仅支持单样本、非分块 B8G8R8A8_UNORM，按 64 字节行距、偶数行占用、非空视口和授权长度检查。320 字节状态片段包括 RT0、像素着色器绑定表、SF/CLIP 与 CC 视口和裁剪矩形。另有 12 个命令字选择这些状态及绘图区。使用整数生成精确的半整数 IEEE-754 位模式。[渲染管线](../gen7pipe/) 和[命令生成器](../engine/) 在此基础上构造完整的离线批次。
+`j19_target_encode` 从同一 GGTT 账本中两个不同且固定的句柄取得可写渲染目标和只读状态页。它沿用单样本、非分块 B8G8R8A8_UNORM。共用的 `j19_target_color` 还可以编码 DirectDraw 使用的 B5G6R5_UNORM。两者均按 64 字节行距、偶数行占用、非空视口和授权长度检查。320 字节状态片段包括 RT0、像素着色器绑定表、SF/CLIP 与 CC 视口和裁剪矩形。另有 12 个命令字选择这些状态及绘图区。使用整数生成精确的半整数 IEEE-754 位模式。[渲染管线](../gen7pipe/) 和[命令生成器](../engine/) 在此基础上构造完整的离线批次。
 
 参考 [VLV 2d 第 179 页](https://cdrdv2-public.intel.com/690878/intel-os-gfx-prm-vol2-cmd-ref-structures.pdf#page=179)、[第 221–222 页](https://cdrdv2-public.intel.com/690878/intel-os-gfx-prm-vol2-cmd-ref-structures.pdf#page=221)、[2b 第 19、44、136、171–172 页](https://cdrdv2-public.intel.com/690874/intel-os-gfx-prm-vol2-cmd-ref-instructions.pdf#page=19)及 [Mesa 22.3.6 的 Gen7 字段](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-22.3.6/src/intel/genxml/gen7.xml)。

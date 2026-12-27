@@ -5,10 +5,18 @@ int j19_target_encode(const j19_gtt_arena *arena, j19_gtt_handle target,
                       j19_gtt_handle states, U w, U h, U pitch,
                       const j19_dp2_rect *vp, j19_target_fragment *out, U capacity)
 {
+    return j19_target_color(arena,target,states,w,h,pitch,4,vp,out,capacity);
+}
+
+int j19_target_color(const j19_gtt_arena *arena, j19_gtt_handle target,
+                     j19_gtt_handle states, U w, U h, U pitch, U bpp,
+                     const j19_dp2_rect *vp, j19_target_fragment *out, U capacity)
+{
     j19_gtt_region fb, state;
     U *p,*dw,i;
     if (!arena || !vp || !out || capacity<sizeof *out ||
-        !w || !h || w>16384 || h>16384 || pitch<w*4 || pitch>65536 || (pitch&63) ||
+        !w || !h || w>16384 || h>16384 || (bpp!=2 && bpp!=4) ||
+        pitch<w*bpp || pitch>65536 || (pitch&63) ||
         vp->left>=vp->right || vp->top>=vp->bottom || vp->right>w || vp->bottom>h ||
         j19_gtt_describe(arena,target,&fb) || !fb.writable ||
         j19_gtt_describe(arena,states,&state) || state.writable ||
@@ -20,7 +28,7 @@ int j19_target_encode(const j19_gtt_arena *arena, j19_gtt_handle target,
     for (i=0;i<80;i++) p[i]=0;
     /* Linear, HALIGN_4, VALIGN_2, no auxiliary surface, 1 sample.
      * MOCS 1 as in the VF fragment. PTE snooping remains disabled. */
-    p[16]=(1u<<29)|(192u<<18);
+    p[16]=(1u<<29)|((bpp==2?256u:192u)<<18);
     p[17]=fb.gpu_base;
     p[18]=((h-1)<<16)|(w-1);
     p[19]=pitch-1;

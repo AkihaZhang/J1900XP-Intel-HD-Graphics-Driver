@@ -109,7 +109,7 @@ def texture_sampler(page, memory, minifying):
     width,height,pitch=(size&0x3fff)+1, (size>>16)+1, row+1
     assert fmt>>29==1 and len(memory)>=pitch*((height+1)&~1)+64
     fmt=(fmt>>18)&511
-    assert fmt in (192,233) and addr
+    assert fmt in (192,233,256) and addr
     control,_,_,modes=struct.unpack_from('<4I',page,0x740)
     linear=(control>>(14 if minifying else 17))&7
     assert linear in (0,1)
@@ -120,6 +120,9 @@ def texture_sampler(page, memory, minifying):
         return min(n-1,max(0,i))
     def fetch(x,y):
         x,y=index(x,width,(modes>>6)&7),index(y,height,(modes>>3)&7)
+        if fmt==256:
+            v,=struct.unpack_from('<H',memory,y*pitch+x*2)
+            return ((v>>11)/31,((v>>5)&63)/63,(v&31)/31,1.)
         b,g,r,a=struct.unpack_from('<4B',memory,y*pitch+x*4)
         return (r/255,g/255,b/255,a/255 if fmt==192 else 1.)
     def sample(u,v):

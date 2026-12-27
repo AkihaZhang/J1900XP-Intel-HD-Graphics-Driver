@@ -5,6 +5,8 @@
 /* Privileged nonpaged objects only. No DDI, escape or IOCTL may supply
  * any part of this interface. Serialize ALL entries, including teardown. */
 typedef struct {
+    /* With bpp=2, urb_kb=0 selects BCS only. A valid URB also enables
+     * private DD point stretches, never D3D callbacks. */
     unsigned width,height,pitch,bpp,budget,timeout_ms,constant_mode,urb_kb;
 } j19_config;
 typedef struct {

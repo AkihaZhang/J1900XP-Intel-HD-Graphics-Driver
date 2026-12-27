@@ -23,13 +23,16 @@ def pixels(w,h,alpha=False):
 def f32(x):
     return unpack_from('<f',pack('<f',x))[0]
 
-def check_quad(plan,dest,src,w,h,data,alpha=False,linear=False):
+def check_quad(plan,dest,src,w,h,data,alpha=False,linear=False,bpp=4):
     page,cmd,base=plan
     assert cmd[-5]==6 and cmd[74]&0xfff==28 and coverage(page)==dest
     assert len(cmd)==92 and cmd[39]==0xc0008200 and not any(page[0x180:0x18c])
     assert unpack_from('<2I',page,0x140)==(0x31,3)
     fmt,addr,size,pitch=unpack_from('<4I',page,0x700)
-    assert fmt>>18&511==(192 if alpha else 233) and (size,pitch)==((h-1)<<16|(w-1),((w*4+63)&~63)-1)
+    assert bpp==4 or (bpp==2 and not alpha and not linear)
+    assert fmt>>18&511==(256 if bpp==2 else 192 if alpha else 233)
+    assert (size,pitch)==((h-1)<<16|(w-1),((w*bpp+63)&~63)-1)
+    assert unpack_from('<I',page,0x40)[0]==(0x24000000 if bpp==2 else 0x23000000)
     assert len({addr,base,unpack_from('<I',page,0x44)[0]})==3
     mode,_,_,coords=unpack_from('<4I',page,0x740)
     assert (mode,coords)==(1<<29|int(linear)*0x24000,0x92|int(linear)*0x7e000)
@@ -70,8 +73,13 @@ def check_quad(plan,dest,src,w,h,data,alpha=False,linear=False):
                 else:
                     ix=src[0]+(2*x+1)*sx//(2*dx)
                     iy=src[1]+(2*y+1)*sy//(2*dy)
-                    b,g,r,a=unpack_from('<4B',data,iy*(pitch+1)+ix*4)
-                    assert pixel==(r/255,g/255,b/255,a/255 if alpha else 1.),(x,y,pixel,ix,iy)
+                    if bpp==2:
+                        v,=unpack_from('<H',data,iy*(pitch+1)+ix*2)
+                        assert tuple(round(c*n) for c,n in zip(pixel,(31,63,31,1)))==(
+                            v>>11,v>>5&63,v&31,1)
+                    else:
+                        b,g,r,a=unpack_from('<4B',data,iy*(pitch+1)+ix*4)
+                        assert pixel==(r/255,g/255,b/255,a/255 if alpha else 1.),(x,y,pixel,ix,iy)
                 key=(dest[0]+x,dest[1]+y)
                 assert key not in rgba
                 rgba[key]=pixel

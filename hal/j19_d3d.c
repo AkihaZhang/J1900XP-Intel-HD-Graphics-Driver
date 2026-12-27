@@ -10,15 +10,24 @@
 static j19_device *adapter;
 static unsigned sequence;
 
-BOOL j19_d3d_available(j19_device *d)
+BOOL j19_stretch_available(j19_device *d)
 {
     j19_render *r=d->render;
-    return d->bpp==4 && r && r->urb_kb>=16 && r->acquire && r->release && r->capture && r->prepare &&
+    return (d->bpp==2 || d->bpp==4) && r && r->urb_kb>=16 &&
+        r->acquire && r->release && r->prepare &&
         (r->mode==J19_CONSTANT_ABSOLUTE || r->mode==J19_CONSTANT_RELATIVE);
+}
+BOOL j19_d3d_available(j19_device *d)
+{
+    return d->bpp==4 && j19_stretch_available(d) && d->render->capture;
 }
 BOOL j19_d3d_attach(j19_device *d)
 {
-    if (adapter || !j19_d3d_available(d) || d->render->count || d->render->pages || d->render->uploads) return FALSE;
+    if (!j19_stretch_available(d) || d->render->count || d->render->pages || d->render->uploads)
+        return FALSE;
+    /* DD-only 565 has no global D3D context, buffers or capture service. */
+    if (d->bpp==2) return TRUE;
+    if (adapter || !j19_d3d_available(d)) return FALSE;
     adapter=d;
     return TRUE;
 }
@@ -363,7 +372,8 @@ static HRESULT finish(j19_device *d,unsigned n,HRESULT hr)
 HRESULT j19_d3d_stretch(j19_device *d,j19_surface *dst,const j19_dd_rect *to,
                         j19_surface *src,const j19_dd_rect *from)
 {
-    if (adapter!=d || !j19_d3d_available(d)) return DDERR_UNSUPPORTED;
+    if (!d->enabled || !j19_stretch_available(d) || (d->bpp==4 && adapter!=d))
+        return DDERR_UNSUPPORTED;
     j19_render *r=d->render;
     if (d->writing || r->pages || r->uploads || r->count) return DDERR_WASSTILLDRAWING;
     if (!j19_engine_stretch(r->groups,&dst->image,to,&src->image,from,0))

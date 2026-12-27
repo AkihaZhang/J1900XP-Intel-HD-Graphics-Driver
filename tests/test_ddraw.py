@@ -246,7 +246,7 @@ print('PASS: x86 DD7 EXE -> modeled runtime -> x86 HAL -> CPU queue -> full read
 
 # Only the test runtime exposes synthetic per-axis stretch flags. The device
 # under test must still leave the global stretch capability disabled.
-from test_exchange import Model, Board
+from test_exchange import Model, Board, RGB
 from test_stretch import check_quad
 
 class StretchModel(Model):
@@ -261,17 +261,20 @@ class StretchModel(Model):
         src=struct.unpack_from('<I',page,0x704)[0]
         dst=struct.unpack_from('<I',page,0x44)[0]
         assert d.gpu(src,3)==d.dma+d.off(0) and d.gpu(dst,3)==d.dma+d.off(1)
-        texels=self.row(src,64*64*4+64)
-        quad=check_quad((page,batch[start:start+92],base),(8,8,56,56),(0,0,24,24),64,64,texels)
+        texels=self.row(src,64*64*d.bpp+64)
+        quad=check_quad((page,batch[start:start+92],base),(8,8,56,56),(0,0,24,24),64,64,texels,bpp=d.bpp)
         for (x,y),(r,g,b,a) in quad.items():
             assert a==1.
-            pixel=bytes((round(b*255),round(g*255),round(r*255),0))
-            self.row(dst+(y*64+x)*4,4,pixel)
+            if d.bpp==2:
+                pixel=struct.pack('<H',(round(r*31)<<11)|(round(g*63)<<5)|round(b*31))
+            else:
+                pixel=bytes((round(b*255),round(g*255),round(r*255),0))
+            self.row(dst+(y*64+x)*d.bpp,d.bpp,pixel)
 
 class RingDD(DriverDD):
     def __init__(self,pe,case):
         DDTest.__init__(self,pe,case)
-        self.hal=Board()
+        self.hal=Board() if self.bpp==4 else RGB(2)
         self.model=StretchModel(self.hal)
     def d3d(self,name,obj,*a):
         if name=='GetCaps':
@@ -281,11 +284,12 @@ class RingDD(DriverDD):
         return super().d3d(name,obj,*a)
 
 with pefile.PE(str(BIN/'j19dd7.exe')) as pe:
-    client=RingDD(pe,'stretch')
-    client.uc.emu_start(client.entry,0,timeout=10000000,count=2000000)
-    assert client.exit_code==0 and not client.live and client.calls.count('Unlock')==3
-    assert b'stretch2x_point=PASS' in client.report and b'source_key=PASS' in client.report
-    assert client.model.events==['fill']*3+['copy','fill','key']+['fill']*3+['draw']
-    assert client.hal.stats()[:3]==(0,0,10)
-    client.hal.close()
-print('PASS: x86 DD7 EXE -> modeled runtime -> x86 HAL -> BCS/RCS CPU model, three readbacks (no GPU)')
+    for case in ('stretch','stretch565'):
+        client=RingDD(pe,case)
+        client.uc.emu_start(client.entry,0,timeout=10000000,count=2000000)
+        assert client.exit_code==0 and not client.live and client.calls.count('Unlock')==3
+        assert b'stretch2x_point=PASS' in client.report and b'source_key=PASS' in client.report
+        assert client.model.events==['fill']*3+['copy','fill','key']+['fill']*3+['draw']
+        assert client.hal.stats()[:3]==(0,0,10)
+        client.hal.close()
+print('PASS: x86 DD7 EXE -> modeled runtime -> x86 HAL -> BCS/RCS CPU model, RGB565 and 32-bit readbacks (no GPU)')

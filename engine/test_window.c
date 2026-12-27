@@ -217,7 +217,16 @@ static void faults(void)
     CHECK(!bus->put(&w,0,0,&u,2) && !bus->put(&w,1,4088,&u,4));
     CHECK(!bus->receipt(&w,8,&u,&u));
     CHECK(!mmio[0x22080/4] && !mmio[PTE0-1] && !mmio[PTE0+ENTRIES]);
+    prepare(0);
+    batch.pipe.page[16]=0x24000000; /* 565 RT and BGRX source */
+    CHECK(!j19_window_upload(&w,storage,&batch,jobs+1));
+    batch.pipe.page[16]=0x23000000;
+    batch.pipe.page[J19_TEXTURE/4]=0x24000000;
+    CHECK(!j19_window_upload(&w,storage,&batch,jobs+1));
     prepare(1);
+    batch.pipe.page[16]=0x24000000; /* no D16 writes with a 565 target */
+    CHECK(!j19_window_upload(&w,storage,&batch,jobs+1));
+    batch.pipe.page[16]=0x23000000;
     CHECK(!j19_window_upload(&w,dst.handle,&batch,jobs+1));
     batch.dw[22]^=1;
     CHECK(!j19_window_upload(&w,storage,&batch,jobs+1));

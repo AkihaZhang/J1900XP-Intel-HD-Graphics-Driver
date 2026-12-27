@@ -163,7 +163,10 @@ static int start(U arg,U *out)
                     GPU,GPU+RANGE,&o,confirm,barrier};
     j19_platform host={&o,stage,DMA,process,ticks,expose,hide,capture,snapshot,store,wait,stop};
     j19_layout layout;
-    if (arg==2) { cfg.pitch=1600; cfg.bpp=2; host.capture=NULL; }
+    if (arg==2 || arg==16) {
+        cfg.pitch=1600; cfg.bpp=2; host.capture=NULL;
+        if (arg==16) cfg.urb_kb=0;
+    }
     else if (arg!=32) return 0;
     pid=77;
     if (j19_gtt_init(&arena,EPOCH,GPU,RANGE) || !j19_pool_open(&pool,&arena,&g) ||

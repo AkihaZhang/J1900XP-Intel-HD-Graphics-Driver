@@ -233,10 +233,11 @@ static int copy_job(W *w,const j19_job *job)
 static int color(W *w,const U *s,int source,H *out)
 {
     U bytes,width=(s[2]&65535)+1,height=(s[2]>>16)+1,pitch=s[3]+1;
-    if (s[0]!=((1u<<29)|(192u<<18)) && !(source && s[0]==((1u<<29)|(233u<<18))))
+    U bpp=s[0]==((1u<<29)|(256u<<18))?2:4;
+    if (bpp==4 && s[0]!=((1u<<29)|(192u<<18)) && !(source && s[0]==((1u<<29)|(233u<<18))))
         return 0;
     return resolve(w,s[1],J19_DMA_COLOR,out,&bytes) && width<=16384 && height<=16384 &&
-        pitch>=4*width && pitch<=65536 && !(pitch&63) &&
+        pitch>=bpp*width && pitch<=65536 && !(pitch&63) &&
         pitch*((height+1)&~1u)+(source?64:0)<=bytes;
 }
 int j19_window_upload(W *w,H h,const j19_batch *b,const j19_job *job)
@@ -253,6 +254,11 @@ int j19_window_upload(W *w,H h,const j19_batch *b,const j19_job *job)
     U bytes;
     if (!j19_engine_image(w->pool->arena,h,b,job,w->image,sizeof w->image) ||
         !color(w,w->image+16,0,&u->target)) return 0;
+    /* Never re-interpret a 32-bit source as 565 or vice versa. */
+    U narrow=w->image[16]==((1u<<29)|(256u<<18));
+    if (narrow && (z[1] || b->pipe.count!=J19_PIPE_WORDS)) return 0;
+    if (b->pipe.count==J19_PIPE_WORDS &&
+        narrow!=(w->image[J19_TEXTURE/4]==((1u<<29)|(256u<<18)))) return 0;
     u->source.epoch=u->depth.epoch=0;
     if (b->pipe.count==J19_PIPE_WORDS &&
         (!color(w,w->image+J19_TEXTURE/4,1,&u->source) || u->source.slot==u->target.slot))

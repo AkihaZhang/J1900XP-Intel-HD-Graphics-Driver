@@ -134,7 +134,7 @@ static U coordinate(U n,U d)
 }
 static int bounded(const j19_dd_surface *s,const j19_dd_rect *r)
 {
-    return s && r && s->format==J19_BLT_LINEAR_XRGB8888 &&
+    return s && r && (s->format==J19_BLT_LINEAR_XRGB8888 || s->format==J19_BLT_LINEAR_RGB565) &&
            s->width<=4096 && s->height<=4096 && r->left<r->right &&
            r->top<r->bottom && r->right<=s->width && r->bottom<=s->height;
 }
@@ -143,7 +143,8 @@ int j19_engine_stretch(j19_dp2_group *group,const j19_dd_surface *dst,
                        const j19_dd_rect *from,U linear)
 {
     if (!group || !bounded(dst,to) || !bounded(src,from) ||
-        dst->handle.slot==src->handle.slot || linear>1 ||
+        dst->handle.slot==src->handle.slot || dst->format!=src->format ||
+        linear>1 || (linear && src->format==J19_BLT_LINEAR_RGB565) ||
         to->right-to->left>16*(from->right-from->left) ||
         to->bottom-to->top>16*(from->bottom-from->top)) return 0;
     /* A linear sample near an interior edge could include a texel outside

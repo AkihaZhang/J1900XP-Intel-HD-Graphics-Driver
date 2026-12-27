@@ -351,6 +351,12 @@ static void coordinates(void)
     }
     CHECK(!j19_engine_stretch(&g,&dst,&to,&dst,&to,0));
     CHECK(!j19_engine_stretch(&g,&dst,&to,&src,&to,2));
+    src.format=J19_BLT_LINEAR_RGB565;
+    CHECK(!j19_engine_stretch(&g,&dst,&to,&src,&to,0));
+    dst.format=src.format;
+    CHECK(j19_engine_stretch(&g,&dst,&to,&src,&to,0));
+    j19_dd_rect whole={0,0,4096,4096};
+    CHECK(!j19_engine_stretch(&g,&dst,&to,&src,&whole,1));
     to.right++;
     CHECK(!j19_engine_stretch(&g,&dst,&to,&src,&to,0));
     printf("PASS: %u integer-encoded UV comparisons against host binary32\n",checks);

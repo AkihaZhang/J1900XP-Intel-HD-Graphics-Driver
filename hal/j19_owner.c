@@ -278,7 +278,8 @@ BOOL j19_owner_prepare(O *o,j19_pool *pool,const j19_aperture *m,H scratch,
         !c->timeout_ms || c->timeout_ms>0x7fffffff || !c->width || !c->height ||
         !c->budget || c->budget>h->bytes || c->pitch>32767 || (c->pitch&63) ||
         (c->bpp!=2 && c->bpp!=4) || c->height>32767 || c->width>c->pitch/c->bpp ||
-        (c->bpp==4 && (!h->capture || c->urb_kb<16 ||
+        (c->bpp==4 && (!h->capture || !c->urb_kb)) ||
+        (c->urb_kb && (c->urb_kb<16 ||
             (c->constant_mode!=J19_CONSTANT_ABSOLUTE && c->constant_mode!=J19_CONSTANT_RELATIVE))))
         return FALSE;
     o->pool=pool; o->host=*h;
@@ -287,11 +288,11 @@ BOOL j19_owner_prepare(O *o,j19_pool *pool,const j19_aperture *m,H scratch,
     d->arena=pool->arena; d->table=&o->window.table; d->ops=&backend;
     d->bpp=c->bpp; d->pitch=c->pitch; d->width=c->width; d->height=c->height;
     d->budget=c->budget;
-    if (d->bpp==4) {
+    if (c->urb_kb) {
         j19_render *r=d->render=&o->render;
         r->mode=c->constant_mode; r->urb_kb=c->urb_kb;
         r->acquire=acquire_page; r->release=release_page; r->prepare=prepare;
-        r->buffer=buffer; r->capture=capture;
+        if (d->bpp==4) { r->buffer=buffer; r->capture=capture; }
     }
     d->exchange.release=release_transfer;
     if (h->snapshot) d->exchange.upload=upload;
