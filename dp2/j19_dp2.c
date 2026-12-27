@@ -1053,7 +1053,7 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
     return J19_DP2_OK;
 }
 
-static int decode(j19_dp2_context *ctx, U events, const B *commands, U command_bytes,
+static int plan(const j19_dp2_context *ctx,j19_dp2_context *scratch,U events, const B *commands, U command_bytes,
                   const B *vertices, U vertex_bytes, U fvf, void *out, U capacity,
                   const j19_dp2_resources *resources,
                   U *written, U *offset)
@@ -1061,7 +1061,6 @@ static int decode(j19_dp2_context *ctx, U events, const B *commands, U command_b
     U stride, unit = events==2 ? sizeof(j19_dp2_group) :
         events ? sizeof(j19_dp2_event) : sizeof(j19_dp2_triangle);
     int rc;
-    j19_dp2_context scratch;
     sink dst;
     const j19_dp2_buffer *buffers=resources?resources->buffers:0;
     U buffer_count=resources?resources->buffer_count:0;
@@ -1088,7 +1087,7 @@ static int decode(j19_dp2_context *ctx, U events, const B *commands, U command_b
         for (U j=0;j<i;j++) if (dst.targets[j].handle==t->handle) return J19_DP2_ARGUMENT;
         for (U j=0;j<buffer_count;j++) if (buffers[j].handle==t->handle) return J19_DP2_ARGUMENT;
     }
-    if (!ctx || !valid_context(ctx) ||
+    if (!ctx || !scratch || ctx==scratch || !valid_context(ctx) ||
         (!commands && command_bytes) || (!vertices && vertex_bytes) ||
         (!out && capacity) || capacity > UINT_MAX / unit)
         return J19_DP2_ARGUMENT;
@@ -1115,18 +1114,41 @@ static int decode(j19_dp2_context *ctx, U events, const B *commands, U command_b
     dst.capacity = capacity;
     dst.events = events;
     dst.out = 0;
-    copy_bytes(&scratch, ctx, sizeof scratch);
-    rc = walk(commands, command_bytes, vertices, vertex_bytes, stride, &scratch, &dst, offset);
+    copy_bytes(scratch, ctx, sizeof *scratch);
+    rc = walk(commands, command_bytes, vertices, vertex_bytes, stride, scratch, &dst, offset);
     if (rc != J19_DP2_OK) return rc;
     if (dst.used) {
         dst.out = out;
-        copy_bytes(&scratch, ctx, sizeof scratch);
-        rc = walk(commands, command_bytes, vertices, vertex_bytes, stride, &scratch, &dst, offset);
+        copy_bytes(scratch, ctx, sizeof *scratch);
+        rc = walk(commands, command_bytes, vertices, vertex_bytes, stride, scratch, &dst, offset);
         if (rc != J19_DP2_OK) return rc;
     }
-    if (events) copy_bytes(ctx, &scratch, sizeof scratch);
     *written = dst.used;
     return J19_DP2_OK;
+}
+
+/* The HAL owns nonpaged next and commits it only after dispatch succeeds.
+ * On failure next may contain partial edits, never use it as live state. */
+int j19_dp2_plan(const j19_dp2_context *ctx,j19_dp2_context *next,
+                 const B *commands,U command_bytes,const B *vertices,U vertex_bytes,U fvf,
+                 const j19_dp2_resources *resources,j19_dp2_group *out,U capacity,
+                 U *written,U *offset)
+{
+    return plan(ctx,next,2,commands,command_bytes,vertices,vertex_bytes,fvf,out,
+                capacity,resources,written,offset);
+}
+
+#ifndef J19_KERNEL
+/* Standalone C helpers preserve the original single-context API. */
+static int decode(j19_dp2_context *ctx,U events,const B *commands,U command_bytes,
+                  const B *vertices,U vertex_bytes,U fvf,void *out,U capacity,
+                  const j19_dp2_resources *resources,U *written,U *offset)
+{
+    j19_dp2_context scratch;
+    int rc=plan(ctx,&scratch,events,commands,command_bytes,vertices,vertex_bytes,
+                fvf,out,capacity,resources,written,offset);
+    if (!rc && events) copy_bytes(ctx,&scratch,sizeof scratch);
+    return rc;
 }
 
 int j19_dp2_decode(const B *commands, U command_bytes, const B *vertices,
@@ -1174,3 +1196,4 @@ int j19_dp2_decode_groups(j19_dp2_context *ctx,const B *commands,U command_bytes
     return decode(ctx,2,commands,command_bytes,vertices,vertex_bytes,
                   fvf,out,capacity,resources,written,offset);
 }
+#endif

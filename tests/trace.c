@@ -20,11 +20,11 @@ int __stdcall trace(const unsigned char *dp, unsigned n, const unsigned char *vb
     static const unsigned lengths[]={20480,4096,4096,4096,4096};
     static const unsigned writable[]={1,0,1,0,0};
     unsigned i, written, end, steps=0, rc=1;
-    j19_dp2_context context;
+    static j19_dp2_context context,next;
     /* Single-threaded test entry. Keep growing decoded events off the stack. */
-    static j19_dp2_event events[2];
-    const j19_dp2_draw *d=&events[1].data.draw;
-    const j19_dp2_clear *c=&events[0].data.clear;
+    static j19_dp2_group events[2];
+    const j19_dp2_draw *d=&events[1].first.data.draw;
+    const j19_dp2_clear *c=&events[0].first.data.clear;
     j19_gtt_handle handle[RESOURCES];
     j19_gtt_region region[RESOURCES];
     j19_gtt_entry plan[5];
@@ -34,8 +34,8 @@ int __stdcall trace(const unsigned char *dp, unsigned n, const unsigned char *vb
     j19_blt_rect rect;
     if (!out || bytes<sizeof *out || epoch==~0u ||
         j19_dp2_init(&context,64,64) ||
-        j19_dp2_decode_events(&context,dp,n,vb,vbsize,J19_XYZ_DIFFUSE,events,2,&written,&end) ||
-        end!=n || written!=2 || events[0].kind!=J19_DP2_CLEAR || events[1].kind!=J19_DP2_DRAW ||
+        j19_dp2_plan(&context,&next,dp,n,vb,vbsize,J19_XYZ_DIFFUSE,0,events,2,&written,&end) ||
+        end!=n || written!=2 || events[0].first.kind!=J19_DP2_CLEAR || events[1].first.kind!=J19_DP2_DRAW || events[1].triangles!=1 ||
         d->triangle.state.known!=31 || d->triangle.state.lighting || d->triangle.state.zenable ||
         d->triangle.state.cullmode!=1 || d->extra.known) return 1;
 

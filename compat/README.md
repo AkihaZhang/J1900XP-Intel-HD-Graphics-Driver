@@ -44,3 +44,5 @@ python3 compat/check_xp.py --sp2 /path/to/SP2 --sp3 /path/to/SP3 --write build/x
 cmp build/xp-exports.json compat/xp-exports.json
 python3 compat/check_xp.py --sp2 /path/to/SP2 --sp3 /path/to/SP3 --intel /path/to/5437/Graphics
 ```
+
+内核版只编译 `j19_dp2_plan` 入口。它对当前上下文只读，使用随适配器分配的独立工作区完成两遍解码，提交准备成功后才更新原始状态。工作区不能和当前上下文共用。宿主工具仍可使用原有接口。加入像素常量后的 x86 对照构建中，切换工作区使显示 DLL 最大静态帧从 1088 字节降到 680 字节。这个数字随代码和编译器变化。

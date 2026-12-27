@@ -4,7 +4,7 @@
  * No raw token, native opcode, address, or application pointer survives. */
 enum {
     J19_PS_MOV=1, J19_PS_ADD=2, J19_PS_SUB=3, J19_PS_MUL=5, J19_PS_SAT=128,
-    J19_PS_V0=12, J19_PS_OC0=13, J19_PS_C0=16, J19_PS_CONSTANTS=8, J19_PS_ALUS=5, J19_PS_LIMIT=8
+    J19_PS_V0=12, J19_PS_OC0=13, J19_PS_C0=16, J19_PS_CONSTANTS=32, J19_PS_ALUS=5, J19_PS_LIMIT=8
 };
 typedef struct { unsigned char op,dst,a,b; } j19_ps_alu;
 typedef struct {
@@ -25,9 +25,15 @@ static inline unsigned j19_ps_mask(const j19_ps *p)
     unsigned mask=0;
     for (unsigned i=0;i<p->count;i++) {
         const j19_ps_alu *op=p->alu+i;
-        mask|=(1u<<op->a)|(1u<<op->b);
+        if (op->a>=J19_PS_C0) mask|=1u<<(op->a-J19_PS_C0);
+        if (op->b>=J19_PS_C0) mask|=1u<<(op->b-J19_PS_C0);
     }
-    return mask>>J19_PS_C0;
+    return mask;
+}
+static inline int j19_ps_readable(unsigned index,unsigned live)
+{
+    if (index<=J19_PS_V0) return !!(live&(1u<<index));
+    return index>=J19_PS_C0 && index<J19_PS_C0+J19_PS_CONSTANTS;
 }
 /* Check again at emission, independently of handle lookup. Every register
  * must be defined before use. The texture prologue loads r0, if present. */
@@ -35,17 +41,16 @@ static inline int j19_ps_valid(const j19_ps *p)
 {
     if (!p->count || p->count>J19_PS_ALUS || p->sample>1 || p->diffuse>1 ||
         p->defined>J19_PS_CONSTANTS || (p->defined && !j19_ps_finite(p->literal))) return 0;
-    unsigned live=p->sample|((unsigned)p->diffuse<<J19_PS_V0)|
-                  (((1u<<J19_PS_CONSTANTS)-1)<<J19_PS_C0);
+    unsigned live=p->sample|((unsigned)p->diffuse<<J19_PS_V0);
     for (unsigned i=0;i<p->count;i++) {
         const j19_ps_alu *a=p->alu+i;
         unsigned op=a->op&127;
         if (op!=J19_PS_MOV && op!=J19_PS_ADD && op!=J19_PS_SUB && op!=J19_PS_MUL)
             return 0;
-        if (a->a>=32 || a->b>=32 || !(live&(1u<<a->a))) return 0;
+        if (!j19_ps_readable(a->a,live)) return 0;
         if (op==J19_PS_MOV) {
             if (a->b) return 0;
-        } else if (!(live&(1u<<a->b)) ||
+        } else if (!j19_ps_readable(a->b,live) ||
                    (a->a>=J19_PS_C0 && a->b>=J19_PS_C0 && a->a!=a->b)) return 0;
         if (i+1==p->count) {
             if (a->dst!=J19_PS_OC0 || a->op!=J19_PS_MOV) return 0;

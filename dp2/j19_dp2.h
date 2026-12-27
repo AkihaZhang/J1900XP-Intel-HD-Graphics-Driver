@@ -318,6 +318,11 @@ typedef struct j19_dp2_group {
     j19_u32 triangles; /* 0 for a clear or transfer */
     j19_dp2_payload more[J19_GROUP_MAX-1];
 } j19_dp2_group;
+/* Kernel entry. next must be a separate preallocated scratch area.
+ * Original state is read-only. Only use next after J19_DP2_OK. */
+int j19_dp2_plan(const j19_dp2_context *,j19_dp2_context *,const unsigned char *,j19_u32,
+                 const unsigned char *,j19_u32,j19_u32,const j19_dp2_resources *,
+                 j19_dp2_group *,j19_u32,j19_u32 *,j19_u32 *);
 int j19_dp2_decode_groups(j19_dp2_context *,const unsigned char *,j19_u32,
                           const unsigned char *,j19_u32,j19_u32,
                           const j19_dp2_resources *,j19_dp2_group *,

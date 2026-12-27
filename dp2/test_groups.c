@@ -31,8 +31,14 @@ static void compare(U *cmd,U bytes,U fvf,U stride,U expect,U groups)
     CHECK(j19_dp2_decode_groups(&c,(const B *)cmd,bytes,vb,sizeof vb,fvf,&list,box.group,groups-1,
                                  &count,&end)==J19_DP2_CAPACITY);
     CHECK(!count && end<bytes && !memcmp(&c,&orig,sizeof c) && !memcmp(&box,&saved,sizeof box));
-    CHECK(!j19_dp2_decode_groups(&c,(const B *)cmd,bytes,vb,sizeof vb,fvf,&list,box.group,groups,
+    j19_dp2_context input=orig;
+    CHECK(j19_dp2_plan(&input,&input,(const B *)cmd,bytes,vb,sizeof vb,fvf,&list,box.group,groups,
+                        &count,&end)==J19_DP2_ARGUMENT);
+    CHECK(!count && !end && !memcmp(&box,&saved,sizeof box));
+    memset(&c,0x66,sizeof c);
+    CHECK(!j19_dp2_plan(&input,&c,(const B *)cmd,bytes,vb,sizeof vb,fvf,&list,box.group,groups,
                                   &count,&end));
+    CHECK(!memcmp(&input,&orig,sizeof input));
     CHECK(count==groups && end==bytes && !memcmp(&a,&c,sizeof a));
     CHECK(box.pre==saved.pre && box.post==saved.post);
     for (k=0;k<groups;k++) {

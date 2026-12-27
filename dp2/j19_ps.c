@@ -8,7 +8,7 @@ static U token(const B *p)
 }
 static U source(U t)
 {
-    if (t>=0xa0e40000 && t<0xa0e40000+J19_PS_CONSTANTS) return J19_PS_C0+(t&7);
+    if (t>=0xa0e40000 && t<0xa0e40000+J19_PS_CONSTANTS) return J19_PS_C0+(t-0xa0e40000);
     if (t==0x90e40000) return J19_PS_V0;
     if ((t&~15u)==0x80e40000 && (t&15)<12) return t&15;
     return 255;
@@ -39,7 +39,7 @@ int j19_ps_compile(const B *code,U bytes,j19_ps *out)
             if (bytes-at<20 || ps.count || ps.sample || ps.defined) return 0;
             U target=token(code+at);
             if (target<0xa00f0000 || target>=0xa00f0000+J19_PS_CONSTANTS) return 0;
-            ps.defined=(B)((target&7)+1);
+            ps.defined=(B)(target-0xa00f0000+1);
             for (U k=0;k<4;k++) ps.literal[k]=token(code+at+4+4*k);
             at+=20;
             continue;

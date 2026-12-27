@@ -39,12 +39,26 @@ class Constants(unittest.TestCase):
         assert d.textured(c,both+TTRI)==(0,0)
         check(d.plan(0)[0],CODE,constants={C0:BASE,C7:BIAS})
         d.close()
+    def test_full_bank(self):
+        d,c=setup()
+        code=(alu(5,0,0,C0+31),alu(3,1,C0+27,0,True),output(1))
+        bank=[tuple((i+j)/64. for j in range(4)) for i in range(32)]
+        body=blob(code)
+        seq=TSTART+BIND+constants(0,*bank)+make(1,body)+use(1)+TTRI
+        seq+=make(2,define(body,31,BIAS))+use(2)+TTRI
+        assert d.textured(c,seq)==(0,0)
+        for i,top in enumerate((bank[31],BIAS)):
+            check(d.plan(i)[0],code,constants={C0+27:bank[27],C0+31:top})
+        assert not d.step()
+        for invalid in (define(body,32,BASE),blob((output(C0+32),))):
+            assert d.textured(c,make(3,invalid))==(UNPARSED,4)
+        d.close()
     def test_invalid(self):
         d,c=setup()
         body=blob(CODE)
         assert d.textured(c,TSTART+BIND+make(2,body)+use(2)+constants(7,BIAS))==(0,0)
         prefix=constants(0,NEXT)+TTRI
-        for bad,err in ((constants(8,BASE),UNPARSED),(constants(7,NEXT,BASE),UNPARSED),
+        for bad,err in ((constants(32,BASE),UNPARSED),(constants(31,NEXT,BASE),UNPARSED),
                         (constants(0xffffffff,BASE),UNPARSED),(op(57,1,0,1,2,3),PARAM),
                         (op(57,1,0,0),PARAM),(op(57,1,0,0xffffffff),PARAM),
                         (op(57,1,0,1,0,0,0x7f800000,0),PARAM),

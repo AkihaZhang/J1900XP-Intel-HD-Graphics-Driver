@@ -62,7 +62,7 @@ def model(program,texels,colors,sample):
         assert cmd in (0x00600001,0x00600040,0x00600041)
         dst=(fmt>>21)&127
         if fmt&0xf01fffff==0x200073fd:
-            assert op0==0x00600001 and a==0 and 64<=dst<96
+            assert op0==0x00600001 and a==0 and 64<=dst<80
             regs[dst]=unpack('<f',pack('<I',b))*8
             continue
         assert 16<=dst<=63 or 124<=dst<=127
@@ -86,13 +86,14 @@ def assemble(code,sample,constants):
     base=(Path(__file__).resolve().parents[1]/'gen7pipe/eu/modulate_ps.asm').read_text()
     text=base[base.index('pln(8)'):base.index('mul.sat')]
     if not sample: text=text[text.index('pln(8) g12'):]
+    uniforms={k:64+4*i for i,k in enumerate(sorted(constants))}
     for k,values in sorted(constants.items()):
         for i,value in enumerate(values):
             bits=unpack('<I',pack('<f',value))[0]
-            text+='mov(8) g%d<1>F 0x%08xF { align1 1Q };\n'%(k*4+i,bits)
+            text+='mov(8) g%d<1>F 0x%08xF { align1 1Q };\n'%(uniforms[k]+i,bits)
     for cmd,dst,a,b,sat in code:
         for c in range(4):
-            def reg(r): return 'g'+str((r*4 if r>=16 else {OUT:124,V:12}.get(r,16+4*r))+c)
+            def reg(r): return 'g'+str((uniforms[r] if r>=16 else {OUT:124,V:12}.get(r,16+4*r))+c)
             name={1:'mov',2:'add',3:'add',5:'mul'}[cmd]+('.sat' if sat else '')
             text+=name+'(8) '+reg(dst)+'<1>F '+reg(a)+'<8,8,1>F'
             if b is not None: text+=' '+('-' if cmd==3 else '')+reg(b)+'<8,8,1>F'

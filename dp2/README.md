@@ -128,6 +128,8 @@ cc -std=c11 -pedantic -Wall -Wextra -Werror -O2 j19_dp2.c j19_ps.c test_dp2.c -o
 
 ### 像素程序常量
 
-[DP2 57](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2setpixelshaderconst) 支持连续更新 c0 到 c7。每个寄存器是四个单精度数，按上下文保存。程序还可以携带一条 [def](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/def---ps) 定义，覆盖该程序对指定常量的读取，保留应用程序设置的数值供后续切换使用。单条算术指令只能读取一个不同的常量寄存器。
+[DP2 57](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2setpixelshaderconst) 支持连续更新 c0 到 c31。每个寄存器是四个单精度数，按上下文保存。程序还可以携带一条 [def](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/def---ps) 定义，覆盖该程序对指定常量的读取，保留应用程序设置的数值供后续切换使用。单条算术指令只能读取一个不同的常量寄存器。
 
-驱动仅快照程序引用的向量，按序号升序装入 g64 到 g95。每个向量的四条立即数广播算作一个向量操作。数值按原始位模式传递，拒绝无穷和 NaN，不在内核使用浮点运算。[x86 测试](../tests/test_const.py)检查单次调用中连续更新和切换程序的结果，以及更新失败时的回滚。
+驱动仅快照程序引用的向量，按引用序号升序紧凑装入 g64 到 g79。每个向量的四条立即数广播算作一个向量操作。数值按原始位模式传递，拒绝无穷和 NaN，不在内核使用浮点运算。[x86 测试](../tests/test_const.py)检查单次调用中连续更新和切换程序的结果，以及更新失败时的回滚。
+
+内核使用 `j19_dp2_plan`。原上下文和下一状态指针必须不同，每个适配器只用一个串行工作区。出错后工作区内容无效，保持原状态。静态栈检查与回放详见[内核检查说明](../compat/README.md)。

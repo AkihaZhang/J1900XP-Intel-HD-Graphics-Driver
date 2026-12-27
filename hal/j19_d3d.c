@@ -549,8 +549,7 @@ static HRESULT decode(j19_context *c,const unsigned char *cmd,unsigned len,
         j19_zero(r->views,sizeof r->views);
         return DDERR_SURFACELOST;
     }
-    j19_copy(next,&c->dp2,sizeof *next);
-    rc=j19_dp2_decode_groups(next,cmd,len,vb,bytes,fvf,&list,r->groups,J19_EVENTS,&n,error);
+    rc=j19_dp2_plan(&c->dp2,next,cmd,len,vb,bytes,fvf,&list,r->groups,J19_EVENTS,&n,error);
     j19_zero(r->views,sizeof r->views);
     if (rc==J19_DP2_NO_BUFFER || rc==J19_DP2_NO_TARGET || rc==J19_DP2_BAD_DECL) return DDERR_INVALIDOBJECT;
     if (rc==J19_DP2_BUFFER_BUSY) return DDERR_SURFACEBUSY;

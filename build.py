@@ -65,7 +65,7 @@ if sp not in ('2','3'):
 print('Target XP SP'+sp+' x86, NTDDI_VERSION=0x05010'+sp+'00',flush=True)
 common = '-std=c11 -Os -D_WIN32_WINNT=0x0501 -march=i686 -ffreestanding -fno-stack-protector -Wall -Wextra -Werror'.split()
 common += ['-DWINVER=0x0501', '-DNTDDI_VERSION=0x05010'+sp+'00']
-kernel = common + '-Idriver/inc -D_X86_=1 -mno-sse -mno-mmx -mno-80387 -Wframe-larger-than=1536 -fstack-usage -mno-stack-arg-probe -fno-builtin -fno-unwind-tables -fno-asynchronous-unwind-tables'.split()
+kernel = common + '-DJ19_KERNEL=1 -Idriver/inc -D_X86_=1 -mno-sse -mno-mmx -mno-80387 -Wframe-larger-than=1536 -fstack-usage -mno-stack-arg-probe -fno-builtin -fno-unwind-tables -fno-asynchronous-unwind-tables'.split()
 for src in ['dp2/j19_dp2.c','dp2/j19_ps.c','gen7/j19_blt.c','gen7draw/j19_draw.c',
             'gtt/j19_gtt.c','submit/j19_submit.c','gen7draw/j19_target.c','ddraw/j19_dd.c','gen7pipe/j19_pipe.c']:
     obj = out/(Path(src).stem+'.o')
