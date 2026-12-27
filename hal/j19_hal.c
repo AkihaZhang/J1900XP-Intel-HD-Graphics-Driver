@@ -51,6 +51,12 @@ static BOOL native_format(const j19_device *d, const DDPIXELFORMAT *f,unsigned a
         f->dwGBitMask==v.dwGBitMask && f->dwBBitMask==v.dwBBitMask &&
         f->dwRGBAlphaBitMask==v.dwRGBAlphaBitMask;
 }
+static BOOL z16_format(const DDPIXELFORMAT *f)
+{
+    return f->dwSize==sizeof *f && f->dwFlags==DDPF_ZBUFFER && !f->dwFourCC &&
+        f->dwZBufferBitDepth==16 && !f->dwStencilBitDepth && f->dwZBitMask==0xffff &&
+        !f->dwStencilBitMask && !f->dwRGBAlphaBitMask;
+}
 
 j19_surface *j19_lookup(j19_device *d, DD_DIRECTDRAW_GLOBAL *dd, DD_SURFACE_LOCAL *l)
 {
@@ -64,9 +70,11 @@ j19_surface *j19_lookup(j19_device *d, DD_DIRECTDRAW_GLOBAL *dd, DD_SURFACE_LOCA
             s->serial!=g->dwReserved1 || s->offset!=g->fpVidMem ||
             s->caps!=l->ddsCaps.dwCaps) return NULL;
         if (s->buffer_kind) return s->bytes==g->dwLinearSize ? s:NULL;
-        if (s->image.width!=g->wWidth ||
-            s->image.height!=g->wHeight || g->lPitch!=(LONG)s->image.pitch ||
-            !native_format(d,&g->ddpfSurface,s->alpha)) return NULL;
+        if (s->image.width!=g->wWidth || s->image.height!=g->wHeight ||
+            g->lPitch!=(LONG)s->image.pitch) return NULL;
+        if (s->caps&DDSCAPS_ZBUFFER)
+            return s->image.format==J19_D16_Y && z16_format(&g->ddpfSurface)?s:NULL;
+        if (!native_format(d,&g->ddpfSurface,s->alpha)) return NULL;
         return s;
     }
     return NULL;
@@ -138,6 +146,7 @@ _Static_assert(J19_SURFACES<=32,"slot mask");
 /* Called only on bounded dimensions and 64-byte-aligned pitches. */
 static unsigned footprint(unsigned pitch,unsigned height,unsigned caps)
 {
+    if (caps&DDSCAPS_ZBUFFER) return pitch*((height+31)&~31u);
     if (caps&GPU3D) height=(height+1)&~1u;
     return pitch*height+((caps&DDSCAPS_TEXTURE)?64:0);
 }
@@ -154,6 +163,18 @@ static HRESULT describe(j19_device *d, const DDSURFACEDESC *desc, unsigned *pitc
     if (!desc || desc->dwSize!=sizeof *desc || (desc->dwFlags&required)!=required)
         return DDERR_INVALIDPARAMS;
     caps=desc->ddsCaps.dwCaps;
+    if (caps&DDSCAPS_ZBUFFER) {
+        if (!j19_d3d_available(d) || !(caps&DDSCAPS_VIDEOMEMORY) ||
+            (caps&~(DDSCAPS_VIDEOMEMORY|DDSCAPS_LOCALVIDMEM|DDSCAPS_ZBUFFER)) ||
+            (desc->dwFlags&~(required|DDSD_PIXELFORMAT|DDSD_PITCH))) return DDERR_UNSUPPORTED;
+        if (!(desc->dwFlags&DDSD_PIXELFORMAT) || !z16_format(&desc->ddpfPixelFormat))
+            return DDERR_INVALIDPIXELFORMAT;
+        unsigned size=j19_z16_size(desc->dwWidth,desc->dwHeight);
+        *pitch=j19_z16_pitch(desc->dwWidth);
+        if (!size || ((desc->dwFlags&DDSD_PITCH) && desc->lPitch!=(LONG)*pitch))
+            return DDERR_INVALIDPARAMS;
+        return size>d->budget-d->used?DDERR_OUTOFVIDEOMEMORY:DD_OK;
+    }
     if (j19_d3d_available(d)) allowed|=GPU3D;
     if (!(caps&DDSCAPS_VIDEOMEMORY) || (caps&~allowed) ||
         (!(caps&DDSCAPS_OFFSCREENPLAIN)==!(caps&DDSCAPS_TEXTURE)) ||
@@ -256,7 +277,7 @@ static DWORD allocate_object(DD_CREATESURFACEDATA *p,BOOL buffer)
         s->image.width=desc->dwWidth;
         s->image.height=desc->dwHeight;
         s->image.pitch=pitch;
-        s->image.format=fmt(d);
+        s->image.format=(s->caps&DDSCAPS_ZBUFFER)?J19_D16_Y:fmt(d);
         if (desc->dwFlags&DDSD_CKSRCBLT) {
             s->source_key=desc->ddckCKSrcBlt.dwColorSpaceLowValue;
             s->key_valid=1;
@@ -292,7 +313,8 @@ static DWORD allocate_object(DD_CREATESURFACEDATA *p,BOOL buffer)
     if (buffer) return HANDLED(p,DD_OK);
     g->lPitch=desc->lPitch=(LONG)pitch;
     desc->dwFlags|=DDSD_PITCH;
-    format(d,&g->ddpfSurface,s->alpha);
+    if (s->caps&DDSCAPS_ZBUFFER) g->ddpfSurface=desc->ddpfPixelFormat;
+    else format(d,&g->ddpfSurface,s->alpha);
     return HANDLED(p,DD_OK);
 }
 
@@ -347,6 +369,7 @@ static DWORD lock_object(DD_LOCKDATA *p,BOOL buffer)
     if (!s) return HANDLED(p,DDERR_SURFACELOST);
     if (s->locked) return HANDLED(p,DDERR_SURFACEBUSY);
     if (!!s->buffer_kind!=buffer) return HANDLED(p,DDERR_INVALIDOBJECT);
+    if (s->caps&DDSCAPS_ZBUFFER) return HANDLED(p,DDERR_UNSUPPORTED);
     if (buffer) {
         if (p->bHasRect || (p->dwFlags&~(DDLOCK_WAIT|DDLOCK_DONOTWAIT|DDLOCK_WRITEONLY|
             DDLOCK_NOOVERWRITE|DDLOCK_DISCARDCONTENTS)) ||
@@ -407,7 +430,7 @@ static DWORD APIENTRY set_key(DD_SETCOLORKEYDATA *p)
     if (s->locked) return HANDLED(p,DDERR_SURFACEBUSY);
     /* Only single-color RGB source keys. The high member is unused for
      * DDCKEY_SRCBLT without DDCKEY_COLORSPACE. Snapshot at Blt time. */
-    if ((s->caps&GPU3D) || p->dwFlags!=DDCKEY_SRCBLT ||
+    if ((s->caps&(GPU3D|DDSCAPS_ZBUFFER)) || p->dwFlags!=DDCKEY_SRCBLT ||
         p->ckNew.dwColorSpaceLowValue>(d->bpp==2?0xffffu:0xffffffu))
         return HANDLED(p,DDERR_UNSUPPORTED);
     s->source_key=p->ckNew.dwColorSpaceLowValue;
@@ -428,6 +451,7 @@ static DWORD APIENTRY blt(DD_BLTDATA *p)
     dst=j19_lookup(d,p->lpDD,p->lpDDDestSurface);
     if (!dst) return HANDLED(p,DDERR_SURFACELOST);
     if (dst->buffer_kind) return HANDLED(p,DDERR_INVALIDOBJECT);
+    if (dst->caps&DDSCAPS_ZBUFFER) return HANDLED(p,DDERR_UNSUPPORTED);
     if (p->IsClipped || (p->dwFlags&DDBLT_WAIT && p->dwFlags&DDBLT_DONOTWAIT) ||
         p->bltFX.dwSize!=sizeof p->bltFX) return HANDLED(p,DDERR_UNSUPPORTED);
     flags=p->dwFlags&~(DDBLT_WAIT|DDBLT_DONOTWAIT);
@@ -439,6 +463,7 @@ static DWORD APIENTRY blt(DD_BLTDATA *p)
         src=j19_lookup(d,p->lpDD,p->lpDDSrcSurface);
         if (!src) return HANDLED(p,DDERR_SURFACELOST);
         if (src->buffer_kind) return HANDLED(p,DDERR_INVALIDOBJECT);
+        if (src->caps&DDSCAPS_ZBUFFER) return HANDLED(p,DDERR_UNSUPPORTED);
         if (src->alpha!=dst->alpha) return HANDLED(p,DDERR_INVALIDPIXELFORMAT);
         op=J19_DD_COPY;
         if (flags!=DDBLT_ROP) {

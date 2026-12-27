@@ -101,7 +101,8 @@ static U compose(U *dw,const j19_pipe_fragment *pipe,const j19_job *job)
     p=packet(p,PC,CS_STALL|Z_STALL);
     p=packet(p,PC,CS_STALL|Z_FLUSH);
     p=packet(p,PC,CS_STALL|Z_STALL);
-    p[4]=1; p=packet(p,0x78050005,0xe0040000); /* NULL D32 */
+    p[2]=pipe->zbuffer[1]; p[3]=pipe->zbuffer[2]; p[4]=1;
+    p=packet(p,0x78050005,pipe->zbuffer[0]); /* NULL D32 or Tile-Y D16 */
     p=packet(p,0x78060001,1u<<25);
     p=packet(p,0x78070001,1u<<25);
     p=packet(p,0x78040001,0);
@@ -113,18 +114,55 @@ static U compose(U *dw,const j19_pipe_fragment *pipe,const j19_job *job)
     *p++=0x05000000;
     return (U)(p-dw);
 }
+static U edge(U n)
+{
+    return n?j19_half(2*n-1):0xbf000000u;
+}
+int j19_engine_depth_clear(j19_dp2_group *group)
+{
+    /* Depth-only and combined clears use two screen triangles. This
+     * avoids a BLT tiling-mode change, HiZ and a CPU depth mapping. */
+    if (!group || group->first.kind!=J19_DP2_CLEAR || group->triangles) return 0;
+    j19_dp2_event *e=&group->first;
+    j19_dp2_clear clear=e->data.clear;
+    j19_dp2_rect r=clear.rect;
+    if ((clear.planes!=2 && clear.planes!=3) || clear.depth>0x3f800000 ||
+        r.left>=r.right || r.top>=r.bottom || r.right>J19_Z_MAX || r.bottom>J19_Z_MAX)
+        return 0;
+    j19_dp2_draw *d=&e->data.draw;
+    unsigned char *bytes=(unsigned char *)d;
+    for (U i=0;i<sizeof *d;i++) bytes[i]=0;
+    e->kind=J19_DP2_DRAW;
+    group->triangles=2;
+    d->viewport=r;
+    d->triangle.fvf=J19_XYZRHW_DIFFUSE;
+    d->triangle.command_offset=e->command_offset;
+    d->triangle.state=(j19_dp2_state){31,1,1,0}; /* Z, no culling or lighting */
+    d->extra.known=J19_HAS_ZWRITEENABLE|J19_HAS_ZFUNC|J19_HAS_COLORWRITEENABLE;
+    d->extra.zfunc=8; d->extra.zwriteenable=1;
+    d->extra.colorwriteenable=(clear.planes&1)?15:0;
+    for (U i=0;i<6;i++) {
+        j19_dp2_vertex *v=i<3?d->triangle.v+i:group->more[0].v+(i-3);
+        v->x=edge(i==1 || i>=4?r.right:r.left);
+        v->y=edge(i==2 || i==3 || i==5?r.bottom:r.top);
+        v->z=clear.depth;
+        v->rhw=0x3f800000;
+        v->argb=clear.argb;
+    }
+    return 1;
+}
 static int render(const j19_gtt_arena *a,const j19_dd_surface *rt,
                   j19_gtt_handle storage,j19_gtt_handle status,U mode,U urb_kb,U seq,
                   const j19_dp2_draw *draw,const j19_dp2_group *group,const j19_texture *tex,
-                  j19_batch *b,j19_job *job)
+                  const j19_dd_surface *z,j19_batch *b,j19_job *job)
 {
     j19_gtt_region g,s;
     if (!seq || !b || !job || urb_kb<16 || storage.slot==status.slot ||
         !grants(a,rt,status,&g) || j19_gtt_describe(a,storage,&s) ||
         s.requested_bytes<J19_DRAW_STORAGE || s.writable ||
-        (tex && tex->image.handle.slot==status.slot)) return 0;
+        (tex && tex->image.handle.slot==status.slot) || (z && z->handle.slot==status.slot)) return 0;
     if (group) {
-        if (!j19_pipe_group(a,rt,tex,storage,mode,group,&b->pipe,sizeof b->pipe)) return 0;
+        if (!j19_pipe_group(a,rt,tex,z,storage,mode,group,&b->pipe,sizeof b->pipe)) return 0;
     } else if (!j19_pipe_with_texture(a,rt,tex,storage,mode,draw,&b->pipe,sizeof b->pipe)) return 0;
     job->engine=J19_RCS; job->address=g.gpu_base;
     job->serial=seq; job->epoch=a->epoch; job->length=2;
@@ -138,13 +176,14 @@ int j19_engine_render(const j19_gtt_arena *a,const j19_dd_surface *rt,
                       j19_gtt_handle storage,j19_gtt_handle status,U mode,U urb_kb,U seq,
                       const j19_dp2_draw *draw,const j19_texture *tex,j19_batch *b,j19_job *job)
 {
-    return render(a,rt,storage,status,mode,urb_kb,seq,draw,0,tex,b,job);
+    return render(a,rt,storage,status,mode,urb_kb,seq,draw,0,tex,0,b,job);
 }
 int j19_engine_group(const j19_gtt_arena *a,const j19_dd_surface *rt,
                      j19_gtt_handle storage,j19_gtt_handle status,U mode,U urb_kb,U seq,
-                     const j19_dp2_group *g,const j19_texture *tex,j19_batch *b,j19_job *job)
+                     const j19_dp2_group *g,const j19_texture *tex,const j19_dd_surface *z,
+                     j19_batch *b,j19_job *job)
 {
-    return render(a,rt,storage,status,mode,urb_kb,seq,0,g,tex,b,job);
+    return render(a,rt,storage,status,mode,urb_kb,seq,0,g,tex,z,b,job);
 }
 int j19_engine_image(const j19_gtt_arena *a,j19_gtt_handle storage,const j19_batch *b,
                      const j19_job *job,U *out,U bytes)

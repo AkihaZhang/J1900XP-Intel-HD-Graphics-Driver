@@ -119,7 +119,7 @@ static void signed_limits(void)
 }
 static void destinations(void)
 {
-    j19_dp2_target targets[]={{7,17,19,0},{8,44,9,0}};
+    j19_dp2_target targets[]={{7,17,19,0,0},{8,44,9,0,0}};
     j19_dp2_resources table={views,2,targets,2};
     U cmds[]={OP(41,1),7,0,OP(42,0),9,0xff0000,0,0,
               OP(85,1),0,8,OP(86,1),0,OP(42,0),9,0xff00,0,0};

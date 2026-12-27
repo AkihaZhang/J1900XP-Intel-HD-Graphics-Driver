@@ -30,7 +30,7 @@ typedef struct {
     unsigned serial, owner;
     DD_DIRECTDRAW_GLOBAL *dd;
     DD_DIRECTDRAW_LOCAL *client;
-    j19_surface *target;
+    j19_surface *target,*depth;
     j19_dp2_context dp2;
 } j19_context;
 

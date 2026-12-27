@@ -3,6 +3,16 @@
 #include "../dp2/j19_dp2.h"
 #include "../gtt/j19_gtt.h"
 
+/* Encode exactly n / 2 without touching the host FPU in XP kernel mode.
+ * Called with n <= 32768. All half-integers in this range are exact. */
+static inline j19_u32 j19_half(j19_u32 n)
+{
+    j19_u32 e=126;
+    if (!n) return 0;
+    while (!(n & 0x800000u)) { n <<= 1; e--; }
+    return ((e+23u)<<23) | (n & 0x7fffffu);
+}
+
 /* State fragments only, for one 2D B8G8R8A8_UNORM render target at LOD 0.
  * The caller must hold distinct, pinned allocations and use the same state
  * page as the surface and dynamic state base. No STATE_BASE_ADDRESS emitted.

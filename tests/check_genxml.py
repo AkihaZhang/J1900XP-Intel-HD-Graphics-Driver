@@ -108,7 +108,7 @@ def decode(tables, data, textured=False):
     return result
 
 
-def validate(tables,data,textured=False,screen=False,triangles=1):
+def validate(tables,data,textured=False,screen=False,triangles=1,depth=False):
     decoded = decode(tables,data,textured)
     def check(name, key, value, idx=0):
         if name not in decoded:
@@ -142,6 +142,19 @@ def validate(tables,data,textured=False,screen=False,triangles=1):
     check('CLIP','Viewport XY Clip Test Enable',int(not screen))
     check('CLIP','Viewport Z Clip Test Enable',int(not screen))
     check('SF','Viewport Transform Enable',int(not screen))
+    check('SF','Depth Buffer Surface Format',5 if depth else 1)
+    check('DEPTH_BUFFER','Surface Format',5 if depth else 1)
+    check('DEPTH_BUFFER','Surface Type',1 if depth else 7)
+    check('DEPTH_BUFFER','Surface Base Address',0x11a000 if depth else 0)
+    check('DEPTH_BUFFER','Surface Pitch',127 if depth else 0)
+    for key in ('Width','Height'): check('DEPTH_BUFFER',key,63 if depth else 0)
+    for key in ('Hierarchical Depth Buffer Enable','Stencil Write Enable','Depth','LOD'):
+        check('DEPTH_BUFFER',key,0)
+    check('DEPTH_BUFFER','MOCS',1)
+    check('DEPTH_BUFFER','Depth Write Enable',int(depth))
+    check('DEPTH_STENCIL_STATE','Depth Test Enable',int(depth))
+    check('DEPTH_STENCIL_STATE','Depth Buffer Write Enable',int(depth))
+    check('DEPTH_STENCIL_STATE','Depth Test Function',0)
     check('VS','Kernel Start Pointer',0x300)
     check('VS','Dispatch GRF Start Register For URB Data',1)
     check('PS','Kernel Start Pointer 0',0x440)
@@ -216,8 +229,8 @@ def validate(tables,data,textured=False,screen=False,triangles=1):
     return sum(map(len,decoded.values()))-len(STATES)-3*textured
 
 if __name__=='__main__':
-    if not __debug__ or len(sys.argv) not in (3,4,6,7):
-        sys.exit("python tests/check_genxml.py gen7.xml engine.fixture [texture.fixture [screen.fixture screen_tex.fixture [group.fixture]]]")
+    if not __debug__ or len(sys.argv) not in (3,4,6,7,8):
+        sys.exit("python tests/check_genxml.py gen7.xml engine.fixture [texture.fixture [screen.fixture screen_tex.fixture [group.fixture [depth.fixture]]]]")
     tables=index_xml(sys.argv[1])
     data=Path(sys.argv[2]).read_bytes()
     count=validate(tables,data)
@@ -263,7 +276,7 @@ if __name__=='__main__':
                 continue
             sys.exit(f"accepted altered screen state at {at}")
         print(f'PASS: Mesa Gen7 XML, XYZRHW (TEX{tex}), {count} commands and {len(changes)} negative controls')
-    if len(sys.argv)==7:
+    if len(sys.argv)>=7:
         data=Path(sys.argv[6]).read_bytes()
         count=validate(tables,data,triangles=42)
         for header,offset,bit in [(0x78080003,9,2),(0x78080003,12,4),(0x7b000005,8,1)]:
@@ -276,3 +289,18 @@ if __name__=='__main__':
                 continue
             sys.exit(f"accepted altered group range at {at}")
         print(f'PASS: Mesa Gen7 XML, {count} commands, 126 vertices and 3 group range controls')
+    if len(sys.argv)==8:
+        data=Path(sys.argv[7]).read_bytes()
+        count=validate(tables,data,screen=True,triangles=2,depth=True)
+        z=data.index((0x78050005).to_bytes(4,'little'),4096)
+        sf=data.index((0x78130005).to_bytes(4,'little'),4096)
+        for at,bit in [(z+4,1),(z+6,4),(z+7,16),(z+9,16),(z+12,16),(sf+5,64),
+                       (0x18b,4),(0x18b,128),(0x18b,8)]:
+            bad=bytearray(data)
+            bad[at]^=bit
+            try:
+                validate(tables,bad,screen=True,triangles=2,depth=True)
+            except AssertionError:
+                continue
+            sys.exit(f"accepted altered D16 state at {at}")
+        print(f'PASS: Mesa Gen7 XML, {count} commands, D16 clear with 9 negative controls')

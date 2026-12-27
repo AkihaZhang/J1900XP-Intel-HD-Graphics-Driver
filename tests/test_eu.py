@@ -155,7 +155,8 @@ def run_texture(page):
 def main():
     root=Path(__file__).resolve().parents[1]
     data=(root/'build/pipe.fixture').read_bytes()
-    assert len(data)==4096+92*4+8
+    assert len(data)==4096+92*4+8+12
+    assert struct.unpack_from('<3I',data,len(data)-12)==(0xe0040000,0,0)
     page=data[:4096]
     vs,ps=kernels(page)
     code=root/'gen7pipe/eu'

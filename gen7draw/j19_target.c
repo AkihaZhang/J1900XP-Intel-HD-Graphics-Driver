@@ -1,16 +1,6 @@
 #include "j19_target.h"
 typedef j19_u32 U;
 
-/* Encode exactly n / 2 without touching the host FPU in XP kernel mode.
- * Called with n <= 32768. All half-integers in this range are exact. */
-static U half(U n)
-{
-    U e=126;
-    if (!n) return 0;
-    while (!(n & 0x800000u)) { n <<= 1; e--; }
-    return ((e+23u)<<23) | (n & 0x7fffffu);
-}
-
 int j19_target_encode(const j19_gtt_arena *arena, j19_gtt_handle target,
                       j19_gtt_handle states, U w, U h, U pitch,
                       const j19_dp2_rect *vp, j19_target_fragment *out, U capacity)
@@ -36,11 +26,11 @@ int j19_target_encode(const j19_gtt_arena *arena, j19_gtt_handle target,
     p[19]=pitch-1;
     p[21]=1u<<16;
     p[32]=0x40;                  /* BT[0] -> render target */
-    p[48]=half(vp->right-vp->left);
-    p[49]=half(vp->bottom-vp->top)|0x80000000u;
+    p[48]=j19_half(vp->right-vp->left);
+    p[49]=j19_half(vp->bottom-vp->top)|0x80000000u;
     p[50]=0x3f800000u;           /* clip-space Z in [0,1] */
-    p[51]=half(vp->left+vp->right);
-    p[52]=half(vp->top+vp->bottom);
+    p[51]=j19_half(vp->left+vp->right);
+    p[52]=j19_half(vp->top+vp->bottom);
     p[56]=p[58]=0xbf800000u;
     p[57]=p[59]=p[65]=0x3f800000u;
     p[72]=(vp->top<<16)|vp->left;

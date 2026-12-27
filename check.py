@@ -34,7 +34,7 @@ for test, sources in {
     fixtures=[f'build/{test}.fixture'] if test in ('pipe','engine') else []
     if test=='engine':
         engine_fixtures=fixtures+['build/texture.fixture','build/screen.fixture',
-                                  'build/screen_tex.fixture','build/group.fixture']
+                                  'build/screen_tex.fixture','build/group.fixture','build/depth.fixture']
         fixtures=engine_fixtures
     run(target,*fixtures)
 if os.environ.get("J19_GENXML"):
@@ -42,7 +42,7 @@ if os.environ.get("J19_GENXML"):
 for script in ['compat/check_xp.py','compat/test_chain.py','compat/test_kernel.py','preflight/test_preflight.py',
                'tests/test_driver.py','tests/test_blit.py','tests/test_tools.py','tests/test_hal.py',
                'tests/test_ddraw.py','tests/test_d3dhal.py','tests/test_buffers.py','tests/test_resident.py','tests/test_eu.py',
-               'tests/test_screen.py','tests/test_pixel.py','tests/test_groups.py',
+               'tests/test_screen.py','tests/test_pixel.py','tests/test_groups.py','tests/test_depth.py',
                'tests/test_trace.py','tests/test_scene.py','vbecheck/test_vbe.py']:
     run(sys.executable,script)
 inf=Path('build/j19.inf').read_text('ascii')

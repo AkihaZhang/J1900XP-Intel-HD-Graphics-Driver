@@ -149,9 +149,14 @@ static inline unsigned j19_stage_mode(const j19_dp2_state *s,const j19_dp2_textu
     return t->alpha==4 && t->alpha2<=1 ? J19_TEX_RGBA : J19_STAGE_INVALID;
 }
 
+/* A DD callback can supply a surface before a runtime handle exists. Keep
+ * the entry binding distinct from SETDEPTHSTENCIL(0), which unbinds it. */
+enum { J19_Z_NONE, J19_Z_ENTRY, J19_Z_HANDLE };
+typedef struct { j19_u32 kind,handle; } j19_dp2_depth;
 typedef struct j19_dp2_context {
     j19_u32 width, height, stream_stride;
     j19_u32 target_handle; /* zero refers to the target held at entry */
+    j19_dp2_depth depth;
     j19_u32 stream_handle, stream_offset, index_handle, index_stride;
     j19_u32 shader_fvf; /* 0 = supplied by caller, UINT_MAX = explicitly unbound */
     j19_dp2_rect viewport;
@@ -175,11 +180,13 @@ typedef struct j19_dp2_draw {
 typedef struct j19_dp2_clear {
     j19_u32 argb;
     j19_dp2_rect rect;         /* validated, nonempty target rectangle */
+    j19_u32 planes,depth;      /* color=1, Z=2. Depth is binary32 bits. */
 } j19_dp2_clear;
 
 enum j19_dp2_kind { J19_DP2_DRAW = 1, J19_DP2_CLEAR = 2 };
 typedef struct j19_dp2_event {
     j19_u32 kind, command_offset, target_handle;
+    j19_dp2_depth depth;
     union {
         j19_dp2_draw draw;
         j19_dp2_clear clear;
@@ -218,7 +225,7 @@ int j19_dp2_decode_streams(j19_dp2_context *,const unsigned char *,j19_u32,
  * A successful call can rebase target_handle to zero once the owner has
  * retained the final target. Each event names its own destination. */
 typedef struct j19_dp2_target {
-    j19_u32 handle, width, height, busy;
+    j19_u32 handle, width, height, busy, is_depth;
 } j19_dp2_target;
 typedef struct j19_dp2_resources {
     const j19_dp2_buffer *buffers;

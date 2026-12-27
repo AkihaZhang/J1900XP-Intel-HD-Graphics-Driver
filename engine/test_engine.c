@@ -86,7 +86,7 @@ static void group_fixture(const char *path)
     static j19_batch saved;
     g.first.kind=J19_DP2_DRAW;
     g.first.data.draw=tri;
-#define BUILD_GROUP() j19_engine_group(&a,&rt,storage,status,2,16,2,&g,NULL,&batch,&draw)
+#define BUILD_GROUP() j19_engine_group(&a,&rt,storage,status,2,16,2,&g,NULL,NULL,&batch,&draw)
     CHECK(!BUILD_GROUP());
     g.triangles=43; CHECK(!BUILD_GROUP());
     g.triangles=42;
@@ -191,6 +191,47 @@ static void textured(const char *path,const char *screen)
 #undef RUN_TEX
 }
 
+static void depth_fixture(const char *path)
+{
+    static j19_dp2_group g;
+    j19_dd_surface z={allocate(2,0x9000,1),64,64,128,J19_D16_Y};
+    j19_gtt_handle h=z.handle;
+    CHECK(j19_z16_size(0,1)==0 && j19_z16_size(1,0)==0 && !j19_z16_size(1,4097));
+    CHECK(j19_z16_size(4096,4096)==33554432);
+    for (U w=1;w<=4096;w++) for (U y=1;y<=4096;y+=31) {
+        CHECK(j19_z16_pitch(w)==128*((w+63)/64));
+        CHECK(j19_z16_size(w,y)==4096*((w+63)/64)*((y+31)/32));
+    }
+    g.first.kind=J19_DP2_CLEAR;
+    g.first.data.clear=(j19_dp2_clear){0xff336699,{0,0,64,64},3,0x3f800001};
+    CHECK(!j19_engine_depth_clear(&g));
+    g.first.data.clear.depth=0x3f800000;
+    CHECK(j19_engine_depth_clear(&g) && !j19_engine_depth_clear(&g));
+#define ZPASS(zptr) j19_engine_group(&a,&rt,storage,status,2,16,2,&g,NULL,zptr,&batch,&draw)
+    CHECK(!ZPASS(NULL));
+    z.handle=rt.handle; CHECK(!ZPASS(&z));
+    z.handle=storage; CHECK(!ZPASS(&z));
+    z.handle=status; CHECK(!ZPASS(&z));
+    z.handle=allocate(1,0xb000,1); CHECK(!ZPASS(&z)); /* short allocation */
+    z.handle=allocate(2,0xc000,0); CHECK(!ZPASS(&z)); /* read-only */
+    z.handle=h;
+    z.pitch=127; CHECK(!ZPASS(&z)); z.pitch=128;
+    z.width=63; CHECK(!ZPASS(&z)); z.width=64;
+    z.format=J19_BLT_LINEAR_RGB565; CHECK(!ZPASS(&z)); z.format=J19_D16_Y;
+    CHECK(ZPASS(&z));
+    CHECK(batch.pipe.zbuffer[0]==0x3014007f && batch.pipe.zbuffer[2]==0x00fc03f0);
+    CHECK(batch.pipe.page[J19_DEPTH/4+2]==0x84000000 && batch.pipe.dw[42]==0x5000);
+    CHECK(j19_engine_image(&a,storage,&batch,&draw,image,J19_DRAW_STORAGE));
+    FILE *f=fopen(path,"wb");
+    CHECK(f && fwrite(image,1,J19_DRAW_STORAGE,f)==J19_DRAW_STORAGE && !fclose(f));
+    for (U i=0;i<3;i++) {
+        batch.pipe.zbuffer[i]^=1;
+        CHECK(!j19_engine_image(&a,storage,&batch,&draw,image,J19_DRAW_STORAGE));
+        batch.pipe.zbuffer[i]^=1;
+    }
+    CHECK(!j19_gtt_unpin(&a,h) && !ZPASS(&z));
+#undef ZPASS
+}
 static j19_sample sample(const j19_post *p,U n)
 {
     return (j19_sample){p->engine,p->tail,n,77,n,77};
@@ -283,5 +324,6 @@ int main(int argc,char **argv)
     if (argc>=4) screen_fixture(argv[3],tri,NULL);
     if (argc>=6) group_fixture(argv[5]);
     if (argc>=3) textured(argv[2],argc>=5?argv[4]:NULL);
+    if (argc>=7) depth_fixture(argv[6]);
     return 0;
 }

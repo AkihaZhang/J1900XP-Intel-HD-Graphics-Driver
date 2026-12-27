@@ -1,0 +1,13 @@
+# Valleyview 固定功能渲染
+
+`j19_pipe.c` 为一个线性 B8G8R8A8 颜色目标生成状态页和 3D 命令，支持单采样、XYZ 或 XYZRHW、漫反射颜色、可选的一层纹理、Alpha 比较、混合、裁剪和可选的 D16 深度缓冲。微程序来自本项目的 [EU 汇编源文件](eu/)。[命令生成和同步](../engine/)负责设置基址、URB、缓存和完成记录。当前安装包没有启用 GPU 提交。
+
+## D16 深度缓冲
+
+- 仅使用与颜色目标尺寸一致的 D16_UNORM。每块 128 字节 × 32 行，按 Y 平铺。宽度以 64 个像素向上取整，行数以 32 向上取整。分配需要单独的可写 GGTT 区间，不能与目标、纹理、命令或完成页重叠。尺寸保守限制在每边 4096 像素。
+- 处理创建设备和设置目标时的深度表面、DP2 41 的成对绑定、85 的独立颜色绑定以及 86 的深度绑定与解除。每个事件保存自己的目标和深度引用。整次请求成功后才更新上下文。活动作业用过的资源保留至完成或安全停止。
+- 八种 Z 比较函数都可编码。SF 和深度缓冲状态使用相同格式。禁写时同时关闭两处深度写入。禁用深度时恢复空深度表面。普通 DirectDraw 锁定、色键和颜色复制不能操作深度表面。
+- 深度清除或同时清除颜色和深度时，为裁剪后的每个矩形生成两个预变换三角形，比较设为 ALWAYS。只清除深度时关闭颜色写入。仅清颜色仍走 BCS。未实现模板、HiZ、多采样与可锁定深度格式。
+- [深度测试](../tests/test_depth.py) 用编译出的 x86 HAL 和独立 CPU 模型核对绑定、交叠、写入开关和跨块清屏。[独立解码](../tests/check_genxml.py) 从生成的批次核对字段。物理内存地址变换、像素覆盖、缓存可见性和 D16 舍入仍需在 0F31 上测试。
+
+依据包括 Intel [Valleyview 第 2b 卷第 37–42 页](https://cdrdv2-public.intel.com/690874/intel-os-gfx-prm-vol2-cmd-ref-instructions.pdf#page=37)、[SF 格式](https://cdrdv2-public.intel.com/690874/intel-os-gfx-prm-vol2-cmd-ref-instructions.pdf#page=137)、[深度比较和写入](https://cdrdv2-public.intel.com/690878/intel-os-gfx-prm-vol2-cmd-ref-structures.pdf#page=95)、[平铺布局](https://cdrdv2-public.intel.com/690888/intel-os-gfx-prm-vol5-memory-views.pdf)，以及微软 [DP2 深度绑定](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2setdepthstencil)和[格式枚举](https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dformat)。

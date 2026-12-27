@@ -41,7 +41,7 @@ static int settings(const j19_dp2_draw *d,U *blend,U *mask,U stage)
     U screen=j19_screen_space(d->triangle.fvf);
     U fvf=screen?J19_XYZRHW_DIFFUSE:J19_XYZ_DIFFUSE;
     if (!stage || d->triangle.fvf!=(fvf|(stage==J19_DIFFUSE?0u:0x100u)) ||
-        (s->known & ~31u) || (s->known&3)!=3 || s->zenable ||
+        (s->known & ~31u) || (s->known&3)!=3 || s->zenable>1 ||
         (!screen && (!(s->known&J19_HAS_LIGHTING) || s->lighting)) ||
         s->cullmode<1 || s->cullmode>3 || (e->known&~J19_EXTRA_MASK) ||
         test>1 || !func || func>8 || ((e->known&J19_HAS_ALPHAREF) && e->alpharef>255) ||
@@ -96,10 +96,36 @@ static void sampler(U *p,const j19_texture *t,U address,const j19_dp2_texture *t
         (min*0x2a000u)|(mag*0x54000u);
 }
 
+static int depth(const j19_gtt_arena *a,const j19_dd_surface *rt,const j19_dd_surface *z,
+                 const j19_texture *tex,j19_gtt_handle page,const j19_dp2_draw *d,U *dw)
+{
+    const j19_dp2_extra *e=&d->extra;
+    U write=e->known&J19_HAS_ZWRITEENABLE?e->zwriteenable:1;
+    U func=e->known&J19_HAS_ZFUNC?e->zfunc:4;
+    j19_gtt_region r;
+    if (!func || func>8 || write>1) return 0;
+    dw[0]=0xe0040000; /* NULL D32, matched by SF */
+    dw[1]=dw[2]=dw[3]=0;
+    if (!d->triangle.state.zenable) return 1;
+    if (!z || z->format!=J19_D16_Y || z->width!=rt->width || z->height!=rt->height ||
+        !z->pitch || z->pitch!=j19_z16_pitch(z->width) || !j19_z16_size(z->width,z->height) ||
+        z->handle.slot==rt->handle.slot || z->handle.slot==page.slot ||
+        (tex && z->handle.slot==tex->image.handle.slot) ||
+        j19_gtt_describe(a,z->handle,&r) || !r.writable || !r.gpu_base ||
+        (r.gpu_base&4095u) || r.requested_bytes<j19_z16_size(z->width,z->height)) return 0;
+    /* VLV 2b pp.37-42, 137 and 2d p.95. Enable both write gates
+     * together. No stencil, HiZ, mip levels, arrays or sample expansion. */
+    dw[0]=(1u<<29)|(write<<28)|(5u<<18)|(z->pitch-1);
+    dw[1]=r.gpu_base;
+    dw[2]=((z->height-1)<<18)|((z->width-1)<<4);
+    dw[3]=(1u<<31)|((func&7)<<27)|(write<<26);
+    return 1;
+}
+
 static int encode(const j19_gtt_arena *a,const j19_dd_surface *rt,
                   const j19_texture *tex,j19_gtt_handle page,U mode,
                   const j19_dp2_draw *d,const j19_dp2_payload *more,U n,
-                  j19_pipe_fragment *out,U bytes)
+                  const j19_dd_surface *z,j19_pipe_fragment *out,U bytes)
 {
     j19_gtt_region state;
     j19_draw_region vb;
@@ -107,14 +133,14 @@ static int encode(const j19_gtt_arena *a,const j19_dd_surface *rt,
     j19_target_fragment target;
     j19_dp2_rect coverage;
     const unsigned char *vertices;
-    U blend,mask,*p,*cmd,cull,address=0,stage,screen;
+    U blend,mask,*p,*cmd,cull,address=0,stage,screen,zd[4];
     if (!d || !n || n>J19_GROUP_MAX) return 0;
     stage=j19_stage_mode(&d->triangle.state,&d->texture);
     if (!a || !rt || !out || bytes<sizeof *out ||
         (mode!=J19_CONSTANT_RELATIVE && mode!=J19_CONSTANT_ABSOLUTE) ||
         rt->format!=J19_BLT_LINEAR_XRGB8888 || !settings(d,&blend,&mask,stage) ||
         (tex!=0)!=(stage!=J19_DIFFUSE) ||
-        j19_gtt_describe(a,page,&state) ||
+        j19_gtt_describe(a,page,&state) || !depth(a,rt,z,tex,page,d,zd) ||
         !j19_target_encode(a,rt->handle,page,rt->width,rt->height,rt->pitch,
                            &d->viewport,&target,sizeof target)) return 0;
     vb.gpu_base=state.gpu_base; vb.mapped_bytes=state.mapped_bytes;
@@ -155,6 +181,8 @@ static int encode(const j19_gtt_arena *a,const j19_dd_surface *rt,
     for (U i=(J19_GROUP_VB+(n>1?n*one:0))/4;i<1024;i++) p[i]=0;
     for (U i=0;i<J19_PIPE_WORDS;i++) cmd[i]=0;
     p[J19_BLEND/4]=blend; p[J19_BLEND/4+1]=mask;
+    words(out->zbuffer,zd,3);
+    p[J19_DEPTH/4+2]=zd[3];
     if ((mask&(1u<<16)) && (d->extra.known&J19_HAS_ALPHAREF))
         p[J19_CC/4+1]=d->extra.alpharef; /* UNORM8, upper 24 bits zero */
     if (screen) {
@@ -193,7 +221,7 @@ static int encode(const j19_gtt_arena *a,const j19_dd_surface *rt,
      * VF input is already checked against the SF guardband in this case. */
     cmd[39]=screen?0xc0008200u:0xd8000000u;
     cmd[40]=(8u<<17)|(8u<<6)|(1u<<5); /* point limits 1.0, RTA zero */
-    cmd[41]=0x78130005; cmd[42]=(1u<<12)|(screen?0u:2u); /* SF D32 */
+    cmd[41]=0x78130005; cmd[42]=(((zd[0]>>18)&7u)<<12)|(screen?0u:2u);
     cmd[43]=(cull<<29)|(128u<<18)|(1u<<11); /* line width 1, scissor */
     cmd[44]=(1u<<11)|8;
     cmd[48]=0x781f000c; /* SBE: skip 32-byte VUE header, one or two varyings */
@@ -215,16 +243,17 @@ static int encode(const j19_gtt_arena *a,const j19_dd_surface *rt,
 }
 
 int j19_pipe_group(const j19_gtt_arena *a,const j19_dd_surface *rt,const j19_texture *tex,
+                   const j19_dd_surface *z,
                    j19_gtt_handle page,U mode,const j19_dp2_group *g,j19_pipe_fragment *out,U bytes)
 {
     if (!g || g->first.kind!=J19_DP2_DRAW) return 0;
-    return encode(a,rt,tex,page,mode,&g->first.data.draw,g->more,g->triangles,out,bytes);
+    return encode(a,rt,tex,page,mode,&g->first.data.draw,g->more,g->triangles,z,out,bytes);
 }
 int j19_pipe_with_texture(const j19_gtt_arena *a,const j19_dd_surface *rt,
                           const j19_texture *tex,j19_gtt_handle page,U mode,
                           const j19_dp2_draw *d,j19_pipe_fragment *out,U bytes)
 {
-    return encode(a,rt,tex,page,mode,d,0,1,out,bytes);
+    return encode(a,rt,tex,page,mode,d,0,1,0,out,bytes);
 }
 
 int j19_pipe_encode(const j19_gtt_arena *a,const j19_dd_surface *rt,

@@ -27,7 +27,10 @@ int j19_engine_render(const j19_gtt_arena *,const j19_dd_surface *,
 int j19_engine_group(const j19_gtt_arena *,const j19_dd_surface *,
                      j19_gtt_handle storage,j19_gtt_handle status,
                      unsigned mode,unsigned urb_kb,unsigned serial,
-                     const j19_dp2_group *,const j19_texture *,j19_batch *,j19_job *);
+                     const j19_dp2_group *,const j19_texture *,const j19_dd_surface *depth,
+                     j19_batch *,j19_job *);
+/* Convert a validated clear to a private two-triangle depth pass. */
+int j19_engine_depth_clear(j19_dp2_group *);
 int j19_engine_blt(const j19_gtt_arena *,const j19_dd_surface *,const j19_dd_rect *,
                    const j19_dd_surface *,const j19_dd_rect *,unsigned color,
                    j19_gtt_handle status,unsigned serial,j19_job *);

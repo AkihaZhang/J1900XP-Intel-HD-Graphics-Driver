@@ -25,6 +25,7 @@ BOOL j19_d3d_attach(j19_device *d)
 static void discard(j19_context *c)
 {
     if (c->target) --c->target->refs;
+    if (c->depth) --c->depth->refs;
     j19_zero(c,sizeof *c);
 }
 void j19_d3d_detach(j19_device *d)
@@ -116,7 +117,7 @@ static DWORD APIENTRY create_ex(DD_CREATESURFACEEXDATA *p)
     }
     for (unsigned i=0;i<J19_CONTEXTS;i++) {
         j19_context *c=d->render->contexts+i;
-        if (c->target==s && c->client!=client) return HANDLED(p,DDERR_INVALIDOBJECT);
+        if ((c->target==s || c->depth==s) && c->client!=client) return HANDLED(p,DDERR_INVALIDOBJECT);
     }
     s->client=client;
     s->runtime_id=id;
@@ -143,15 +144,40 @@ static DWORD APIENTRY destroy_local(DD_DESTROYDDLOCALDATA *p)
     return HANDLED(p,DD_OK);
 }
 
+static BOOL same_size(const j19_surface *s,const j19_surface *z)
+{
+    return s->image.width==z->image.width && s->image.height==z->image.height;
+}
+static j19_surface *resolve_z(j19_context *c,j19_dp2_depth z)
+{
+    if (z.kind==J19_Z_HANDLE) return resource(c,z.handle,DDSCAPS_ZBUFFER);
+    return z.kind==J19_Z_ENTRY?c->depth:NULL;
+}
+static void hold_z(j19_context *c,j19_surface *z,j19_dp2_context *next)
+{
+    if (c->depth!=z) {
+        if (z) ++z->refs;
+        if (c->depth) --c->depth->refs;
+        c->depth=z;
+    }
+    next->depth=(j19_dp2_depth){z?J19_Z_ENTRY:J19_Z_NONE,0};
+}
 static HRESULT bind_target(j19_context *c,DD_SURFACE_LOCAL *target,DD_SURFACE_LOCAL *z)
 {
-    j19_surface *s;
-    if (z || !target) return DDERR_UNSUPPORTED;
+    j19_surface *s,*depth=NULL;
+    if (!target) return DDERR_UNSUPPORTED;
     s=j19_lookup(adapter,c->dd,target);
     if (!s || adapter->lost) return DDERR_SURFACELOST;
     if (s->client && s->client!=c->client) return DDERR_INVALIDOBJECT;
     if (!(s->caps&DDSCAPS_3DDEVICE)) return DDERR_INVALIDPARAMS;
     if (s->locked) return DDERR_SURFACEBUSY;
+    if (z) {
+        depth=j19_lookup(adapter,c->dd,z);
+        if (!depth || (depth->client && depth->client!=c->client)) return DDERR_INVALIDOBJECT;
+        if (!(depth->caps&DDSCAPS_ZBUFFER)) return DDERR_UNSUPPORTED;
+        if (!same_size(s,depth)) return DDERR_INVALIDPARAMS;
+        if (depth->locked) return DDERR_SURFACEBUSY;
+    }
     if (!c->target) {
         if (j19_dp2_init(&c->dp2,s->image.width,s->image.height)) return DDERR_INVALIDPARAMS;
     } else {
@@ -163,6 +189,7 @@ static HRESULT bind_target(j19_context *c,DD_SURFACE_LOCAL *target,DD_SURFACE_LO
     }
     c->target=s;
     ++s->refs;
+    hold_z(c,depth,&c->dp2);
     return DD_OK;
 }
 static DWORD APIENTRY context_create(D3DNTHAL_CONTEXTCREATEDATA *p)
@@ -220,6 +247,7 @@ static HRESULT render_ready(j19_context *c)
 {
     j19_surface *s=c->target;
     if (!s || j19_lookup(adapter,c->dd,s->local)!=s) return DDERR_SURFACELOST;
+    if (c->depth && j19_lookup(adapter,c->dd,c->depth->local)!=c->depth) return DDERR_SURFACELOST;
     if (s->locked) return DDERR_SURFACEBUSY;
     return j19_ready(adapter,NULL,FALSE);
 }
@@ -234,7 +262,7 @@ static HRESULT stage(j19_context *c,unsigned n,unsigned *error)
     if (n>UINT_MAX-d->submitted) return DDERR_OUTOFMEMORY;
     if (n>J19_EVENTS || r->pages || r->count) return DDERR_WASSTILLDRAWING;
     for (unsigned i=0;i<n;i++) {
-        const j19_dp2_group *group=r->groups+i;
+        j19_dp2_group *group=r->groups+i;
         const j19_dp2_event *e=&group->first;
         j19_plan *plan=r->plan+i;
         j19_surface *target=e->target_handle?
@@ -245,13 +273,23 @@ static HRESULT stage(j19_context *c,unsigned n,unsigned *error)
         const j19_dd_surface *t=&target->image;
         plan->target_slot=(unsigned)(target-d->surfaces);
         d->held|=1u<<plan->target_slot;
+        if (e->kind==J19_DP2_CLEAR && (e->data.clear.planes&2)) {
+            if (!j19_engine_depth_clear(group)) { hr=DDERR_UNSUPPORTED; goto rollback; }
+        }
         plan->kind=e->kind;
         jobs[i]=&plan->job;
         if (e->kind==J19_DP2_DRAW) {
             j19_gtt_handle *h=r->state+r->pages;
             const j19_dp2_draw *draw=&e->data.draw;
             j19_texture tex;
-            j19_surface *source=NULL;
+            j19_surface *source=NULL,*z=NULL;
+            if (draw->triangle.state.zenable) {
+                z=resolve_z(c,e->depth);
+                if (!z) { hr=DDERR_UNSUPPORTED; goto rollback; }
+                if (!same_size(target,z)) { hr=DDERR_INVALIDPARAMS; goto rollback; }
+                if (z->locked) { hr=DDERR_SURFACEBUSY; goto rollback; }
+                d->held|=1u<<(unsigned)(z-d->surfaces);
+            }
             if (draw->texture.handle) {
                 source=resource(c,draw->texture.handle,DDSCAPS_TEXTURE);
                 if (!source || source==target) { hr=DDERR_INVALIDOBJECT; goto rollback; }
@@ -267,7 +305,8 @@ static HRESULT stage(j19_context *c,unsigned n,unsigned *error)
                 return DDERR_SURFACELOST;
             }
             if (!j19_engine_group(d->arena,t,*h,d->status,r->mode,r->urb_kb,
-                                  d->submitted+i+1,group,source?&tex:NULL,&plan->batch,&plan->job)) {
+                                  d->submitted+i+1,group,source?&tex:NULL,z?&z->image:NULL,
+                                  &plan->batch,&plan->job)) {
                 hr=DDERR_UNSUPPORTED;
                 goto rollback;
             }
@@ -310,12 +349,13 @@ static HRESULT decode(j19_context *c,const unsigned char *cmd,unsigned len,
         j19_surface *s=adapter->surfaces+i;
         if (!s->runtime_id || s->client!=c->client ||
             s->owner!=c->owner || j19_lookup(adapter,c->dd,s->local)!=s) continue;
-        if (s->caps&DDSCAPS_3DDEVICE) {
+        if (s->caps&(DDSCAPS_3DDEVICE|DDSCAPS_ZBUFFER)) {
             j19_dp2_target *t=r->targets+list.target_count++;
             t->handle=s->runtime_id;
             t->width=s->image.width;
             t->height=s->image.height;
             t->busy=s->locked;
+            t->is_depth=!!(s->caps&DDSCAPS_ZBUFFER);
         }
         if (!s->buffer_kind) continue;
         j19_dp2_buffer *v=r->views+list.buffer_count++;
@@ -336,6 +376,9 @@ static HRESULT decode(j19_context *c,const unsigned char *cmd,unsigned len,
         return DDERR_INVALIDOBJECT;
     target=next->target_handle?resource(c,next->target_handle,DDSCAPS_3DDEVICE):c->target;
     if (!target) return DDERR_INVALIDOBJECT;
+    j19_surface *z=resolve_z(c,next->depth);
+    if (next->depth.kind && !z) return DDERR_INVALIDOBJECT;
+    if (z && !same_size(target,z)) return DDERR_INVALIDPARAMS;
     hr=stage(c,n,error);
     if (hr==DD_OK) {
         /* The active target holds a separate reference. In-flight targets
@@ -346,6 +389,7 @@ static HRESULT decode(j19_context *c,const unsigned char *cmd,unsigned len,
             c->target=target;
         }
         next->target_handle=0;
+        hold_z(c,z,next);
         j19_copy(&c->dp2,next,sizeof *next);
     }
     return hr;
@@ -399,7 +443,8 @@ static DWORD APIENTRY clear2(D3DNTHAL_CLEAR2DATA *p)
     if (!c) { p->ddrval=DDERR_INVALIDOBJECT; return BAD_CONTEXT; }
     hr=render_ready(c);
     if (hr!=DD_OK) return DXRET(p,hr);
-    if (p->dwFlags!=1 || p->dwNumRects>J19_EVENTS) return DXRET(p,DDERR_UNSUPPORTED);
+    if (!p->dwFlags || (p->dwFlags&~3u) || ((p->dwFlags&2) && !c->depth) ||
+        p->dwNumRects>J19_EVENTS) return DXRET(p,DDERR_UNSUPPORTED);
     bytes=p->dwNumRects*16;
     if (bytes) {
         if (!p->lpRects) return DXRET(p,DDERR_INVALIDPARAMS);
@@ -408,7 +453,7 @@ static DWORD APIENTRY clear2(D3DNTHAL_CLEAR2DATA *p)
         j19_copy(data+5,rects,bytes);
     }
     data[0]=42|(p->dwNumRects<<16);
-    data[1]=bytes?1:9; data[2]=p->dwFillColor; data[3]=data[4]=0;
+    data[1]=p->dwFlags|(bytes?0:8); data[2]=p->dwFillColor; data[3]=p->depthBits; data[4]=0;
     return DXRET(p,decode(c,(const unsigned char *)data,20+bytes,NULL,0,J19_XYZ_DIFFUSE,&offset));
 }
 
@@ -477,18 +522,23 @@ static DWORD info2(DD_GETDRIVERINFODATA *p)
         /* Notification only. No mutable adapter-global runtime version. */
         if (v!=0x700 && v!=0x800 && v!=0x900) return HANDLED(p,DDERR_UNSUPPORTED);
     } else if (q->dwType==FORMAT_COUNT) {
-        ((DDNT_GETFORMATCOUNTDATA *)q)->dwFormatCount=2;
+        ((DDNT_GETFORMATCOUNTDATA *)q)->dwFormatCount=3;
     } else {
         DDNT_GETFORMATDATA *f=(DDNT_GETFORMATDATA *)q;
         DDPIXELFORMAT *pf=&f->format;
-        if (f->dwFormatIndex>=2) return HANDLED(p,DDERR_INVALIDPARAMS);
+        if (f->dwFormatIndex>=3) return HANDLED(p,DDERR_INVALIDPARAMS);
         /* Private offscreen X8R8G8B8/A8R8G8B8 targets and textures.
          * No plain A8 allocations. No primary, scanout or 3DACCELERATION bit. */
         j19_zero(pf,sizeof *pf);
         pf->dwSize=sizeof *pf;
         pf->dwFlags=0x00200000u; /* DDPF_D3DFORMAT */
-        pf->dwFourCC=f->dwFormatIndex?21:22;
-        pf->dwOperations=1u|8u|(f->dwFormatIndex?0:0x4000u);
+        if (f->dwFormatIndex==2) {
+            pf->dwFourCC=80; /* non-lockable D3DFMT_D16 */
+            pf->dwOperations=0x40u|0x80u;
+        } else {
+            pf->dwFourCC=f->dwFormatIndex?21:22;
+            pf->dwOperations=1u|8u|(f->dwFormatIndex?0:0x4000u);
+        }
     }
     p->dwActualSize=bytes;
     return HANDLED(p,DD_OK);

@@ -130,9 +130,9 @@ class D3D(Hal):
     def validate(self,c):
         hr=self.request(self.cb3[4],16,c,0,0,-1,-1)
         return hr,self.get(IN+12)[0]
-    def clear(self,c,color=0xff123456,rects=(),flags=1):
+    def clear(self,c,color=0xff123456,rects=(),flags=1,depth=0):
         token=self.snap(4,b''.join(pack('<4i',*r) for r in rects)) if rects else 0
-        return self.request(self.cb3[2],28,c,flags,color,0,0,token,len(rects),-1)
+        return self.request(self.cb3[2],28,c,flags,color,depth,0,token,len(rects),-1)
     def draw(self,c,cmd,vb=VERTS,flags=0,rc=1,**changes):
         # Offsets in bytes. Vertex *length* is a count, never a byte size.
         ct=self.snap(1,b'HEAD'+cmd)
@@ -175,12 +175,14 @@ class Driver3D(unittest.TestCase):
         assert query(4,24,0x800)==(24,0)
         assert query(4,24,0xffff)==(0,UNSUPPORTED)
         assert query(2,24,outer=1)==(24,0)
-        assert d.get(TABLE+16,2)==(2,0x900)
+        assert d.get(TABLE+16,2)==(3,0x900)
         assert query(3,51,0)==(0,dd(690))
         for i in range(2):
             assert query(3,52,i)==(52,0)
             assert d.get(TABLE+16,9)==(i,32,0x200000,22-i,0,9 if i else 0x4009,0,0,0)
-        assert query(3,52,2)==(0,PARAM)
+        assert query(3,52,2)==(52,0)
+        assert d.get(TABLE+16,9)==(2,32,0x200000,80,0,0xc0,0,0,0)
+        assert query(3,52,3)==(0,PARAM)
         d.put(IN,word(d.pdev,8,0)+guid+word(0,TABLE,0xcccccccc,1))
         assert d.call(d.gdi,IN)==0 and d.get(IN+36,2)==(0xcccccccc,1)
         d.close()
@@ -356,8 +358,8 @@ class Driver3D(unittest.TestCase):
         assert not d.create(3,caps=RT) and not d.register(3,73,alt)
         switch=op(41,1,71,0)
         for cmd,hr in ((op(85,1,1,71),UNPARSED),(op(85,1,0,0),INVALID),
-                       (op(41,1,72,0),INVALID),(op(41,1,71,72),UNPARSED),
-                       (op(41,1,73,0),INVALID),(op(86,1,72),UNPARSED),
+                       (op(41,1,72,0),INVALID),(op(41,1,71,72),INVALID),
+                       (op(41,1,73,0),INVALID),(op(86,1,72),INVALID),
                        (op(85,2,0,71),PARAM),(op(28,1,0,0,21,24),PARAM)):
             assert d.draw(c,switch+CLEAR+cmd,b'')==(hr,4+len(switch+CLEAR))
             assert d.summary()==(0,0,0) and d.destroy(0)==LOCKED

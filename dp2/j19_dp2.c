@@ -11,7 +11,7 @@ enum {
     SET_RT = 41, SCISSOR = 79, STREAM2 = 80, SET_RT2 = 85, SET_DS = 86
 };
 enum { PT_LIST = 4, PT_STRIP = 5, PT_FAN = 6 };
-enum { TARGET = 1, COMPUTERECTS = 8 };
+enum { TARGET = 1, ZBUFFER = 2, COMPUTERECTS = 8 };
 #define SIGN 0x80000000u
 
 typedef struct sink {
@@ -78,6 +78,7 @@ static int valid_context(const j19_dp2_context *ctx)
 {
     const j19_dp2_rect *r = &ctx->viewport;
     return !((ctx->width | ctx->height) & SIGN) &&
+        ctx->depth.kind<=J19_Z_HANDLE && (ctx->depth.kind==J19_Z_HANDLE)==!!ctx->depth.handle &&
         r->left < r->right && r->top < r->bottom &&
         r->right <= ctx->width && r->bottom <= ctx->height &&
         j19_scissor_valid(&ctx->extra.scissor,ctx->width,ctx->height) &&
@@ -282,12 +283,17 @@ static int set_transform(j19_dp2_transforms *s, const B *p)
 static int clear_rects(sink *dst, const j19_dp2_context *ctx, U pos,
                        const B *p, U count)
 {
-    U flags = dword(p), color = dword(p + 4), i;
+    U flags = dword(p), color = dword(p + 4), depth=dword(p+8), i;
     const j19_dp2_rect *vp = &ctx->viewport;
-    if (flags != TARGET && flags != (TARGET | COMPUTERECTS))
+    if (!(flags&(TARGET|ZBUFFER)) || (flags&~(TARGET|ZBUFFER|COMPUTERECTS)))
         return J19_DP2_UNSUPPORTED;
+    if (flags&ZBUFFER) {
+        if (ctx->depth.kind==J19_Z_NONE) return J19_DP2_UNSUPPORTED;
+        if (depth==SIGN) depth=0; /* -0 */
+        if (depth>0x3f800000) return J19_DP2_BAD_STATE;
+    }
     if (!count && !(flags & COMPUTERECTS)) return J19_DP2_BAD_COUNT;
-    p += 16; /* dwFillDepth and dwFillStencil unused for TARGET. */
+    p += 16;
     for (i = 0; i < (count ? count : 1); ++i) {
         j19_dp2_rect r = *vp;
         if (count) {
@@ -324,6 +330,9 @@ static int clear_rects(sink *dst, const j19_dp2_context *ctx, U pos,
             event->kind = J19_DP2_CLEAR;
             event->command_offset = pos;
             event->target_handle = ctx->target_handle;
+            event->depth=ctx->depth;
+            event->data.clear.planes=flags&(TARGET|ZBUFFER);
+            event->data.clear.depth=(flags&ZBUFFER)?depth:0;
             event->data.clear.argb = color;
             event->data.clear.rect = r;
         }
@@ -382,6 +391,7 @@ static void unpack(sink *dst, const B *v, U stride, U pos, const U start[3],
         event->kind = J19_DP2_DRAW;
         event->command_offset = pos;
         event->target_handle = ctx->target_handle;
+        event->depth=ctx->depth;
         copy_bytes(&draw->extra, &ctx->extra, sizeof draw->extra);
         copy_bytes(&draw->transforms, &ctx->transforms, sizeof draw->transforms);
         copy_bytes(&draw->texture, &ctx->texture, sizeof draw->texture);
@@ -530,23 +540,36 @@ static int indexed_primitive(sink *dst,const j19_dp2_context *ctx,U pos,U byte_m
     return J19_DP2_OK;
 }
 
+static int change_depth(j19_dp2_context *ctx,const sink *dst,U handle)
+{
+    if (!handle) {
+        ctx->depth=(j19_dp2_depth){J19_Z_NONE,0};
+        return J19_DP2_OK;
+    }
+    for (U i=0;i<dst->target_count;i++) {
+        const j19_dp2_target *t=dst->targets+i;
+        if (!t->is_depth || t->handle!=handle) continue;
+        if (t->busy) return J19_DP2_BUFFER_BUSY;
+        ctx->depth=(j19_dp2_depth){J19_Z_HANDLE,handle};
+        return J19_DP2_OK;
+    }
+    return J19_DP2_NO_TARGET;
+}
 static int change_target(j19_dp2_context *ctx,const sink *dst,U op,const B *p)
 {
-    /* One color target. A null depth binding is the only representable
-     * depth state until a depth allocation and clear path exist. */
-    if (op==SET_DS) return dword(p)?J19_DP2_UNSUPPORTED:J19_DP2_OK;
-    if (dword(p+(op==SET_RT?4:0))) return J19_DP2_UNSUPPORTED;
+    if (op==SET_DS) return change_depth(ctx,dst,dword(p));
+    if (op==SET_RT2 && dword(p)) return J19_DP2_UNSUPPORTED;
     U handle=dword(p+(op==SET_RT?0:4));
     for (U i=0;i<dst->target_count;i++) {
         const j19_dp2_target *t=dst->targets+i;
-        if (t->handle!=handle) continue;
+        if (t->is_depth || t->handle!=handle) continue;
         if (t->busy) return J19_DP2_BUFFER_BUSY;
         ctx->target_handle=handle;
         ctx->width=ctx->viewport.right=t->width;
         ctx->height=ctx->viewport.bottom=t->height;
         ctx->viewport.left=ctx->viewport.top=0;
         ctx->extra.scissor=ctx->viewport;
-        return J19_DP2_OK;
+        return op==SET_RT?change_depth(ctx,dst,dword(p+4)):J19_DP2_OK;
     }
     return J19_DP2_NO_TARGET;
 }
@@ -791,7 +814,7 @@ static int decode(j19_dp2_context *ctx, U events, const B *commands, U command_b
         return J19_DP2_ARGUMENT;
     for (U i=0;i<dst.target_count;i++) {
         const j19_dp2_target *t=dst.targets+i;
-        if (!t->handle || !t->width || !t->height || ((t->width|t->height)&SIGN))
+        if (!t->handle || !t->width || !t->height || ((t->width|t->height)&SIGN) || t->is_depth>1)
             return J19_DP2_ARGUMENT;
         for (U j=0;j<i;j++) if (dst.targets[j].handle==t->handle) return J19_DP2_ARGUMENT;
         for (U j=0;j<buffer_count;j++) if (buffers[j].handle==t->handle) return J19_DP2_ARGUMENT;
@@ -803,8 +826,14 @@ static int decode(j19_dp2_context *ctx, U events, const B *commands, U command_b
     if (ctx->target_handle) {
         U i=0;
         while (i<dst.target_count && dst.targets[i].handle!=ctx->target_handle) i++;
-        if (i==dst.target_count || dst.targets[i].width!=ctx->width ||
+        if (i==dst.target_count || dst.targets[i].is_depth || dst.targets[i].width!=ctx->width ||
             dst.targets[i].height!=ctx->height) return J19_DP2_NO_TARGET;
+        if (dst.targets[i].busy) return J19_DP2_BUFFER_BUSY;
+    }
+    if (ctx->depth.kind==J19_Z_HANDLE) {
+        U i=0;
+        while (i<dst.target_count && dst.targets[i].handle!=ctx->depth.handle) i++;
+        if (i==dst.target_count || !dst.targets[i].is_depth) return J19_DP2_NO_TARGET;
         if (dst.targets[i].busy) return J19_DP2_BUFFER_BUSY;
     }
     stride=j19_fvf_stride(fvf);
