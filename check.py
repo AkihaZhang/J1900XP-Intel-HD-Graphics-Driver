@@ -14,6 +14,7 @@ extra = shlex.split(os.environ.get('CHECK_CFLAGS',''))
 for test, sources in {
     'probe': ['probe/test_parser.c'],
     'gtt': ['gtt/j19_gtt.c','gtt/test_gtt.c'],
+    'pool': ['gtt/j19_gtt.c','gtt/j19_pool.c','gtt/j19_resident.c','gtt/test_pool.c'],
     'resident': ['gtt/j19_gtt.c','gtt/j19_resident.c','gtt/test_resident.c'],
     'dd': ['gtt/j19_gtt.c','gen7/j19_blt.c','ddraw/j19_dd.c','ddraw/test_dd.c'],
     'target': ['gtt/j19_gtt.c','gen7draw/j19_target.c','gen7draw/test_target.c'],

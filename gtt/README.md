@@ -74,3 +74,13 @@ lld-link /dll /subsystem:native,5.01 /machine:x86 /nodefaultlib /entry:gtt_test@
 地址和顺序参考 [Linux i915 Gen6/7 GGTT 映射窗口](https://github.com/torvalds/linux/blob/v6.6/drivers/gpu/drm/i915/gt/intel_ggtt.c#L879-L915)、[失效和回读](https://github.com/torvalds/linux/blob/v6.6/drivers/gpu/drm/i915/gt/intel_ggtt.c#L183-L190)、[寄存器定义](https://github.com/torvalds/linux/blob/v6.6/drivers/gpu/drm/i915/gt/intel_gt_regs.h#L1516-L1517)及上面的 Intel 手册。当前按 BAR0 偏移 0x200000 的 GTTADR 和 0x101008 的 GFX_FLSH_CNTL 编码。失效寄存器回读只用于确认写入顺序，渲染是否完成另查独立收据。
 
 `gtt/test_resident.c` 对安装、单项校验、整表校验、撤销和清理注入 178 次故障。另有 `tests/test_resident.py` 通过 x86 回调检查异常页表项、不可发布的对象和停机重试。
+
+## 私有 DMA 内存池
+
+[j19_pool.c](j19_pool.c) 在平台已经独占的一段连续设备地址及一份对应的不可缓存 CPU 映射上做子分配。设备地址和 GGTT 图形地址分别分配。调用者提供的授权必须覆盖整个范围，属于同一代设备，地址按页对齐且位于 4 GiB 以下。CPU 映射只供内核使用，任何进程都不能直接映射此池。管理器不会从 PCI BAR、空 PTE 或应用指针推断可用页面。
+
+- 只读角色有保护页、命令环、批次和上传源。允许 GT 写入的角色有硬件状态页、完成记录、颜色和深度表面。每次查找都核对类型、代次、请求字节数、写权限和首个翻译条目。
+- 申请与释放时都清空整个页，包括请求末尾的填充。释放要求调用者已经证明 GPU 停止使用该分配，且只剩分配者的一个引用和一个固定计数。GGTT 驻留持有第二个固定计数，阻止过早清空。清空与设备访问之间还需要平台屏障。
+- 接口只接收已验证的分配。XP 微型端口尚未提供这份授权。微软的 [VideoPortAllocateCommonBuffer](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/video/nf-video-videoportallocatecommonbuffer) 返回设备逻辑地址与 CPU 地址。[AllocateCommonBuffer 说明](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nc-wdm-pallocate_common_buffer)指出，x86 平台上仅凭 CacheEnabled 参数不能保证得到不可缓存的内存。这里不把该参数当作缓存一致性证据，也未引入新版 DMA API。
+
+[宿主测试](test_pool.c)用独立的位图检查首次适配分配、回收、空间不足、失效句柄、保护区、页尾清零和驻留期。缓存属性、DMA 可达性与真实授权仍需平台验证。

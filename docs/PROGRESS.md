@@ -21,6 +21,8 @@
 | `19969f4` | 增加 j19depth.exe 和六层遮挡回放 |
 | `7733911` [DirectDraw](../hal/README.md) | 32 位离屏缩放、异步忙状态、渲染和复制共用资源回收 |
 | `97aa8e3` [DP2](../dp2/README.md) | D3D9 颜色填充、复制、点采样和线性缩放，混合命令回放 |
+| [0.3.0-alpha.1](https://github.com/AkihaZhang/J1900XP-Intel-HD-Graphics-Driver/releases/tag/v0.3.0-alpha.1) | 发布检测包与开发包，解压重新编译后九个文件一致 |
+| [私有内存池](../gtt/README.md) | 受控 DMA 授权、按角色分配、驻留引用和整页回收 |
 
 ## 已做的离线核对
 
