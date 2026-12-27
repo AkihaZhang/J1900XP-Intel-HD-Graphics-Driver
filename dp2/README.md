@@ -48,12 +48,12 @@ if (rc == J19_DP2_OK) {
 
 CLEAR 的 TARGET（1）要求至少一个完全在目标内的矩形，不再次裁剪。TARGET 加 COMPUTERECTS（9）会按视口求交，跳过空交集。此标志组合允许计数为零，表示整个当前视口。原始空矩形、反向矩形和模板清除均拒绝。D16 清除要求存在匹配的深度绑定，见[深度缓冲说明](../gen7pipe/README.md)。
 
-基础三角形接口支持 XYZ + DIFFUSE（0x42，16 字节）或 XYZRHW + DIFFUSE（0x44，20 字节）。事件接口还支持各带一组二维纹理坐标（0x142 和 0x144，24 和 28 字节）。这四种布局在事件接口中也都可以省略漫反射字段（0x002、0x004、0x102、0x104）。包括纯状态调用也请传入有效格式。坐标保留浮点位模式。屏幕坐标的范围由[顶点编码器](../gen7draw/README.md)复核。带资源的事件接口处理流和索引缓冲绑定、目标切换、固定功能矩阵及第一纹理阶段。暂不接收应用程序的着色器字节码。
+基础三角形接口支持 XYZ + DIFFUSE（0x42，16 字节）或 XYZRHW + DIFFUSE（0x44，20 字节）。事件接口还支持各带一组二维纹理坐标（0x142 和 0x144，24 和 28 字节）。这四种布局在事件接口中也都可以省略漫反射字段（0x002、0x004、0x102、0x104）。包括纯状态调用也请传入有效格式。坐标保留浮点位模式。屏幕坐标的范围由[顶点编码器](../gen7draw/README.md)复核。带资源的事件接口处理流和索引缓冲绑定、目标切换、固定功能矩阵及第一纹理阶段。支持下述受限的像素着色器。
 
 ## 宿主测试
 
 ```sh
-cc -std=c11 -pedantic -Wall -Wextra -Werror -O2 j19_dp2.c test_dp2.c -o test_dp2
+cc -std=c11 -pedantic -Wall -Wextra -Werror -O2 j19_dp2.c j19_ps.c test_dp2.c -o test_dp2
 ./test_dp2
 ```
 
@@ -114,3 +114,14 @@ cc -std=c11 -pedantic -Wall -Wextra -Werror -O2 j19_dp2.c test_dp2.c -o test_dp2
 固定功能无光照绘制允许输入只含位置或位置和纹理坐标，按照[微软的漫反射缺省值](https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dta)补入不透明白色。源步长只用于输入边界和寻址，不能据此推断字段。比如 20 字节可表示 XYZ 加 TEX1，也可表示 XYZRHW 加颜色。流、声明与 FVF 必须一致。补色后的私有顶点采用上表格式，组容量也以补色后为准。
 
 [模拟 x86 测试](../tests/test_layout.py)分别用普通流和带偏移的索引缓冲绘制跨组几何。逐字节对照省略颜色与显式白色两种输入的状态页和批次。宿主分组测试对八种输入布局共检查 8192 个事务。
+
+## D3D9 像素着色器
+
+按 [D3DHAL_DP2CREATEPIXELSHADER](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2createpixelshader) 和 [D3DHAL_DP2PIXELSHADER](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2pixelshader) 解码。XP 运行库提供的句柄仅在当前上下文有效。
+
+- 54 根据字节长度读取一段最多 4096 字节的 ps_2_0 程序，只创建，不切换。每个上下文最多八个程序。
+- 56 使用非零句柄切换程序。零恢复固定功能，保留先前纹理阶段状态。55 删除已解除绑定的程序。当前拒绝直接删除绑定中的程序。
+- [解析器](j19_ps.c)检查版本、[指令长度和控制字段](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/instruction-token)、注释长度、寄存器类型、写掩码、读取前定义和唯一的末尾 END。保留已校验的向量操作，每次绘制携带自己的副本。
+- 可用 v0 漫反射输入和单次 [texld r0, t0, s0](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/texld---ps-2-0)。无采样程序目前要求顶点布局不带纹理坐标。支持 r0 到 r11，最多五条全向量算术指令，包括最后的 [mov oC0](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx9-graphics-reference-asm-ps-registers-output-color)。可选饱和运算，暂不支持分支、常量、分量重排、部分写入和通用顶点程序。
+
+[宿主解析测试](test_ps.c)检查非对齐输入、逐字节截断、1056 次单比特变化、句柄与回滚。[x86 联调](../tests/test_shader.py)同时检查固定功能切换、寄存器值和错误路径。详见 [EU 编码](../gen7pipe/README.md)。

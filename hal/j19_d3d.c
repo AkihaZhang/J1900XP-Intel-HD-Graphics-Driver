@@ -650,9 +650,11 @@ static DWORD APIENTRY validate(D3DNTHAL_VALIDATETEXTURESTAGESTATEDATA *p)
     c=context(p->dwhContext);
     if (!c) { p->ddrval=DDERR_INVALIDOBJECT; return BAD_CONTEXT; }
     if (adapter->lost) return DXRET(p,DDERR_SURFACELOST);
-    if (p->dwFlags || !j19_stage_mode(&c->dp2.state,&c->dp2.texture))
+    if (c->dp2.pixel_slot>J19_PS_LIMIT) return DXRET(p,DDERR_INVALIDOBJECT);
+    const j19_ps *ps=c->dp2.pixel_slot?&c->dp2.shaders[c->dp2.pixel_slot-1].program:NULL;
+    if (p->dwFlags || !j19_pixel_mode(&c->dp2.state,&c->dp2.texture,ps))
         return DXRET(p,DDERR_UNSUPPORTED);
-    if (c->dp2.texture.handle) {
+    if (c->dp2.texture.handle && (!ps || ps->sample)) {
         j19_surface *s=resource(c,c->dp2.texture.handle,DDSCAPS_TEXTURE);
         if (!s || s==c->target) return DXRET(p,DDERR_INVALIDOBJECT);
         if (s->locked) return DXRET(p,DDERR_SURFACEBUSY);

@@ -19,3 +19,11 @@
 [EU 指令表](eu/stage_ops.asm)由 Mesa 工具以 Bay Trail 为目标离线汇编。驱动在固定采样和写回之间选择四条指令，前三条负责 RGB，第四条负责 Alpha。只有驱动提供的 11 种表达式可以入选。运行时没有原始 EU 指令入口。原有两种调制程序保留原始字节。
 
 [组合测试](../tests/test_combine.py)从编译出的 x86 HAL 取回状态页，运行独立的 SIMD8 指令模型，对照输入表达式计算 121 种组合与 45 组参数变体。另测提交前遇到无效操作或参数的回滚。该测试不执行实体 GPU。
+
+## ps_2_0 向量程序
+
+[DP2 前端](../dp2/README.md)把受支持的字节码转换为短向量指令。发射前再次检查每个寄存器的读写和有效范围。g12 到 g15 来自颜色插值。g16 到 g63 对应十二个临时向量。最后一次移动写入 g124 到 g127。采样器和唯一的渲染目标写回消息固定。
+
+[指令模板](eu/ps_alu.asm)支持 MOV、ADD、SUB、MUL 及其饱和形式。SUB 使用第二源取负的加法实现。每个分量使用一条 SIMD8 指令。驱动只替换模板中的通用寄存器编号。包含采样时，最长程序恰好占用状态页的 0x440 到 0x5ff。顶点数据从 0x600 开始。
+
+设置 `J19_MESA_TOOLS` 为含有 Mesa i965_asm 和 i965_disasm 的目录后运行 `python verify.py`，可额外对照根据测试向量单独生成的汇编结果。普通测试默认运行独立的指令解释器和像素计算模型。支持上述小程序不代表满足 [Shader Model 2.0 的完整要求](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx9-graphics-reference-asm-ps-registers-ps-2-0)。驱动未向 XP 宣告该能力。

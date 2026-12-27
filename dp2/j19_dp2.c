@@ -7,7 +7,7 @@ typedef unsigned char B;
 enum {
     INDEXED = 3, RS = 8, TRI = 18, STRIP = 19, ISTRIP = 20, FAN = 21, IFAN = 22, TSS = 25, INDEXED2 = 26,
     VIEWPORT = 28, SETTRANSFORM = 36, CLEAR = 42, SET_VS = 47, STREAM = 49, STREAM_UM = 50, SET_INDICES = 51,
-    DRAW = 52, DRAW_INDEXED = 53, SET_PS = 56, DRAW2 = 59, DRAW_INDEXED2 = 60,
+    DRAW = 52, DRAW_INDEXED = 53, CREATE_PS = 54, DELETE_PS = 55, SET_PS = 56, DRAW2 = 59, DRAW_INDEXED2 = 60,
     TEXBLT = 38, SET_RT = 41, CREATE_DECL = 71, DELETE_DECL = 72, SET_DECL = 73, SET_FUNC = 76,
     SCISSOR = 79, STREAM2 = 80, BLT = 81, COLORFILL = 82, SET_RT2 = 85, SET_DS = 86,
     STREAM_FREQ = 95, SURFACEBLT = 96
@@ -161,10 +161,58 @@ static int valid_declarations(const j19_dp2_context *ctx)
     return bound;
 }
 
+static int pixel_shader(j19_dp2_context *ctx,U op,const B *p,U bytes,U *taken)
+{
+    *taken=op==CREATE_PS?8:4;
+    if (bytes<*taken) return J19_DP2_TRUNCATED;
+    U h=dword(p);
+    if (op==SET_PS && !h) {
+        ctx->pixel_slot=0;
+        return J19_DP2_OK;
+    }
+    if (!h) return J19_DP2_BAD_DECL;
+    U slot=0,empty=0;
+    for (U i=0;i<J19_PS_LIMIT;i++) {
+        if (ctx->shaders[i].handle==h) slot=i+1;
+        if (!ctx->shaders[i].handle && !empty) empty=i+1;
+    }
+    if (op==CREATE_PS) {
+        U n=dword(p+4);
+        if (n>bytes-8) return J19_DP2_TRUNCATED;
+        if (slot) return J19_DP2_BAD_DECL;
+        if (!empty) return J19_DP2_CAPACITY;
+        j19_shader *s=ctx->shaders+empty-1;
+        if (!j19_ps_compile(p+8,n,&s->program)) return J19_DP2_UNSUPPORTED;
+        s->handle=h;
+        *taken+=n;
+    } else if (op==DELETE_PS) {
+        if (!slot || ctx->pixel_slot==slot) return J19_DP2_BAD_DECL;
+        zero_bytes(ctx->shaders+slot-1,sizeof(j19_shader));
+    } else {
+        if (!slot) return J19_DP2_UNSUPPORTED;
+        ctx->pixel_slot=slot;
+    }
+    return J19_DP2_OK;
+}
+static int valid_shaders(const j19_dp2_context *ctx)
+{
+    if (ctx->pixel_slot>J19_PS_LIMIT) return 0;
+    for (U i=0;i<J19_PS_LIMIT;i++) {
+        const j19_shader *s=ctx->shaders+i;
+        if (!s->handle) {
+            if (ctx->pixel_slot==i+1 || s->program.count) return 0;
+            continue;
+        }
+        if (!j19_ps_valid(&s->program)) return 0;
+        for (U j=0;j<i;j++) if (ctx->shaders[j].handle==s->handle) return 0;
+    }
+    return 1;
+}
+
 static int valid_context(const j19_dp2_context *ctx)
 {
     const j19_dp2_rect *r = &ctx->viewport;
-    return valid_declarations(ctx) && !((ctx->width | ctx->height) & SIGN) &&
+    return valid_shaders(ctx) && valid_declarations(ctx) && !((ctx->width | ctx->height) & SIGN) &&
         ctx->depth.kind<=J19_Z_HANDLE && (ctx->depth.kind==J19_Z_HANDLE)==!!ctx->depth.handle &&
         r->left < r->right && r->top < r->bottom &&
         r->right <= ctx->width && r->bottom <= ctx->height &&
@@ -557,6 +605,10 @@ static void unpack(sink *dst, const B *v, U stride, U pos, const U start[3],
         copy_bytes(&draw->extra, &ctx->extra, sizeof draw->extra);
         copy_bytes(&draw->transforms, &ctx->transforms, sizeof draw->transforms);
         copy_bytes(&draw->texture, &ctx->texture, sizeof draw->texture);
+        if (ctx->pixel_slot) {
+            copy_bytes(&draw->pixel,&ctx->shaders[ctx->pixel_slot-1].program,sizeof draw->pixel);
+            if (!draw->pixel.sample) draw->texture.handle=0;
+        } else zero_bytes(&draw->pixel,sizeof draw->pixel);
         uv=draw->uv;
         draw->viewport = ctx->viewport;
         draw->edge_flags = edges;
@@ -810,11 +862,13 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
             at += 16;
             continue;
         }
-        if (op==CREATE_DECL || op==DELETE_DECL || op==SET_DECL) {
+        if (op==CREATE_DECL || op==DELETE_DECL || op==SET_DECL ||
+            op==CREATE_PS || op==DELETE_PS || op==SET_PS) {
             if (!dst->events) return J19_DP2_UNSUPPORTED;
             for (i=0;i<count;i++) {
                 U taken;
-                rc=declaration(ctx,op,c+at,n-at,&taken);
+                if (op<=SET_PS) rc=pixel_shader(ctx,op,c+at,n-at,&taken);
+                else rc=declaration(ctx,op,c+at,n-at,&taken);
                 if (rc) return rc;
                 at+=taken;
             }
@@ -829,15 +883,13 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
                     return J19_DP2_UNSUPPORTED;
             continue;
         }
-        if (op == SET_VS || op == SET_PS) {
+        if (op == SET_VS) {
             if (!dst->events) return J19_DP2_UNSUPPORTED;
             if (count > (n - at) / 4) return J19_DP2_TRUNCATED;
             for (i = 0; i < count; ++i, at += 4) {
                 U handle = dword(c + at);
-                if (op==SET_VS) ctx->declaration=0;
-                if (op == SET_PS) {
-                    if (handle) return J19_DP2_UNSUPPORTED;
-                } else if (!handle) {
+                ctx->declaration=0;
+                if (!handle) {
                     ctx->stream_stride = 0;  /* unbind all streams */
                     ctx->stream_handle=ctx->stream_offset=0;
                     ctx->shader_fvf = UINT_MAX;

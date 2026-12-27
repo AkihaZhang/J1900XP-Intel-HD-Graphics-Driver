@@ -3,6 +3,7 @@
 
 /* XP DP2 subset. Pure decoding with no DDI pointers or GPU access. */
 #include <limits.h>
+#include "j19_ps.h"
 #if CHAR_BIT != 8 || UINT_MAX != 0xffffffffu
 #error Requires 8-bit bytes and 32-bit unsigned int.
 #endif
@@ -168,6 +169,11 @@ enum j19_stage {
     J19_TEX_RGB=J19_STAGE_TEX|(J19_C_MUL<<4)|J19_C_T,
     J19_TEX_RGBA=J19_STAGE_TEX|(J19_C_MUL<<4)|J19_C_MUL
 };
+static inline int j19_sampler_valid(const j19_dp2_texture *t)
+{
+    return t->handle && t->address_u && t->address_u<=3 && t->address_v && t->address_v<=3 &&
+           t->min_filter && t->min_filter<=2 && t->mag_filter && t->mag_filter<=2;
+}
 static inline unsigned j19_stage_mode(const j19_dp2_state *s,const j19_dp2_texture *t)
 {
     if (!t->handle) {
@@ -177,11 +183,17 @@ static inline unsigned j19_stage_mode(const j19_dp2_state *s,const j19_dp2_textu
     }
     unsigned rgb=j19_expression(t->color,t->arg1,t->arg2);
     unsigned alpha=j19_expression(t->alpha,t->alpha1,t->alpha2);
-    if (rgb>=J19_C_COUNT || alpha>=J19_C_COUNT ||
-        !t->address_u || t->address_u>3 || !t->address_v || t->address_v>3 ||
-        !t->min_filter || t->min_filter>2 || !t->mag_filter || t->mag_filter>2)
+    if (rgb>=J19_C_COUNT || alpha>=J19_C_COUNT || !j19_sampler_valid(t))
         return J19_STAGE_INVALID;
     return J19_STAGE_TEX|(rgb<<4)|alpha;
+}
+
+static inline unsigned j19_pixel_mode(const j19_dp2_state *s,const j19_dp2_texture *t,const j19_ps *ps)
+{
+    if (!ps || !ps->count) return j19_stage_mode(s,t);
+    if (!j19_ps_valid(ps)) return J19_STAGE_INVALID;
+    if (!ps->sample) return J19_DIFFUSE;
+    return j19_sampler_valid(t)?J19_STAGE_TEX:J19_STAGE_INVALID;
 }
 
 /* A DD callback can supply a surface before a runtime handle exists. Keep
@@ -199,6 +211,8 @@ typedef struct j19_dp2_context {
     j19_u32 shader_fvf; /* 0 = supplied by caller, UINT_MAX = explicitly unbound */
     j19_u32 declaration; /* odd runtime handle, or zero for direct FVF */
     j19_declaration declarations[J19_DECL_LIMIT];
+    j19_u32 pixel_slot; /* 1-based index, 0 for fixed function */
+    j19_shader shaders[J19_PS_LIMIT];
     j19_dp2_rect viewport;
     j19_dp2_state state;
     j19_dp2_extra extra;
@@ -214,6 +228,7 @@ typedef struct j19_dp2_draw {
     j19_u32 edge_flags;        /* D3DTRIFLAG_EDGEENABLE1/2/3 */
     j19_dp2_transforms transforms; /* independent snapshot, vertices unchanged */
     j19_dp2_texture texture;
+    j19_ps pixel; /* immutable per-draw IR, zero count for fixed function */
     j19_u32 uv[3][2]; /* little-endian IEEE-754 bits, TEX1 only */
 } j19_dp2_draw;
 

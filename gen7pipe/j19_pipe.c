@@ -17,6 +17,35 @@ static void words(U *dst,const U *source,U n)
 {
     for (U i=0;i<n;i++) dst[i]=source[i];
 }
+/* A maximum of seven input instructions, five RGBA operations, one send.
+ * The validated IR can only select an arithmetic template and GRF numbers.
+ * g12..15 are v0, g16..63 are r0..11, g124..127 hold oC0. */
+_Static_assert(J19_PS+(7+4*J19_PS_ALUS+1)*16<=J19_VB && sizeof ps_alu==8*16,
+               "programmable PS bounds");
+static U ps_reg(U reg)
+{
+    return reg==J19_PS_OC0?124:reg==J19_PS_V0?12:16+reg*4;
+}
+static void emit_ps(U *p,const j19_ps *ps)
+{
+    U first=ps->sample?0:3;
+    words(p,modulate_ps+first*4,(7-first)*4);
+    p+=(7-first)*4;
+    for (U i=0;i<ps->count;i++) {
+        const j19_ps_alu *a=ps->alu+i;
+        U op=a->op&127;
+        U index=op==J19_PS_MOV?0:op==J19_PS_ADD?1:op==J19_PS_SUB?2:3;
+        const U *inst=ps_alu+4*(index+((a->op&J19_PS_SAT)?4:0));
+        for (U c=0;c<4;c++,p+=4) {
+            p[0]=inst[0];
+            p[1]=(inst[1]&~(127u<<21))|((ps_reg(a->dst)+c)<<21);
+            p[2]=(inst[2]&~(127u<<5))|((ps_reg(a->a)+c)<<5);
+            p[3]=op==J19_PS_MOV?0:(inst[3]&~(127u<<5))|((ps_reg(a->b)+c)<<5);
+        }
+    }
+    words(p,modulate_ps+11*4,4); /* fixed RT write, SIMD8, EOT */
+}
+
 static int finite_matrix(const U *m)
 {
     for (U i=0;i<16;i++) if ((m[i]&0x7f800000u)==0x7f800000u) return 0;
@@ -136,7 +165,7 @@ static int encode(const j19_gtt_arena *a,const j19_dd_surface *rt,
     const unsigned char *vertices;
     U blend,mask,*p,*cmd,cull,address=0,stage,screen,zd[4];
     if (!d || !n || n>J19_GROUP_MAX) return 0;
-    stage=j19_stage_mode(&d->triangle.state,&d->texture);
+    stage=j19_pixel_mode(&d->triangle.state,&d->texture,&d->pixel);
     if (!a || !rt || !out || bytes<sizeof *out ||
         (mode!=J19_CONSTANT_RELATIVE && mode!=J19_CONSTANT_ABSOLUTE) ||
         rt->format!=J19_BLT_LINEAR_XRGB8888 || !settings(d,&blend,&mask,stage) ||
@@ -194,8 +223,10 @@ static int encode(const j19_gtt_arena *a,const j19_dd_surface *rt,
         columns(p+J19_MATRIX/4+32,d->transforms.projection);
         words(p+J19_VS/4,tex?modulate_vs:diffuse_vs,sizeof diffuse_vs/4);
     }
-    if (tex) {
-        sampler(p,tex,address,&d->texture);
+    if (tex) sampler(p,tex,address,&d->texture);
+    if (d->pixel.count) {
+        emit_ps(p+J19_PS/4,&d->pixel);
+    } else if (tex) {
         U *ps=p+J19_PS/4;
         words(ps,stage==J19_TEX_RGB?modulate_rgb_ps:modulate_ps,sizeof modulate_ps/4);
         if (stage!=J19_TEX_RGB && stage!=J19_TEX_RGBA) {

@@ -32,9 +32,11 @@ for test, sources in {
              'gen7pipe/j19_pipe.c','gen7pipe/test_pipe.c'],
     'buffers': ['dp2/j19_dp2.c','dp2/test_buffers.c'],
     'groups': ['dp2/j19_dp2.c','dp2/test_groups.c'],
+    'shader': ['dp2/j19_dp2.c','dp2/test_ps.c'],
     'dp2': ['dp2/j19_dp2.c','dp2/test_dp2.c'],
     'draw': ['dp2/j19_dp2.c','gen7draw/j19_draw.c','gen7draw/test_draw.c']
 }.items():
+    if 'dp2/j19_dp2.c' in sources: sources.append('dp2/j19_ps.c')
     target=Path('build')/('test_'+test)
     run(*compiler,'-std=c11','-O2','-Wall','-Wextra','-Werror',*extra,*sources,'-o',target)
     fixtures=[f'build/{test}.fixture'] if test in ('pipe','engine') else []
@@ -49,7 +51,7 @@ for script in ['compat/check_xp.py','compat/test_chain.py','compat/test_kernel.p
                'tests/test_driver.py','tests/test_blit.py','tests/test_tools.py','tests/test_hal.py',
                'tests/test_ddraw.py','tests/test_stretch.py','tests/test_transfer.py','tests/test_d3dhal.py','tests/test_buffers.py','tests/test_resident.py','tests/test_eu.py',
                'tests/test_screen.py','tests/test_pixel.py','tests/test_groups.py','tests/test_depth.py','tests/test_depth_app.py','tests/test_owner.py','tests/test_upload.py','tests/test_exchange.py','tests/test_decl.py','tests/test_layout.py',
-               'tests/test_combine.py',
+               'tests/test_combine.py','tests/test_shader.py',
                'tests/test_trace.py','tests/test_scene.py','vbecheck/test_vbe.py']:
     run(sys.executable,script)
 inf=Path('build/j19.inf').read_text('ascii')
