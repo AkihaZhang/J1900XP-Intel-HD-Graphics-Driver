@@ -8,7 +8,7 @@ enum {
     INDEXED = 3, RS = 8, TRI = 18, STRIP = 19, ISTRIP = 20, FAN = 21, IFAN = 22, TSS = 25, INDEXED2 = 26,
     VIEWPORT = 28, SETTRANSFORM = 36, CLEAR = 42, SET_VS = 47, STREAM = 49, STREAM_UM = 50, SET_INDICES = 51,
     DRAW = 52, DRAW_INDEXED = 53, SET_PS = 56, DRAW2 = 59, DRAW_INDEXED2 = 60,
-    SET_RT = 41, STREAM2 = 80, SET_RT2 = 85, SET_DS = 86
+    SET_RT = 41, SCISSOR = 79, STREAM2 = 80, SET_RT2 = 85, SET_DS = 86
 };
 enum { PT_LIST = 4, PT_STRIP = 5, PT_FAN = 6 };
 enum { TARGET = 1, COMPUTERECTS = 8 };
@@ -64,6 +64,7 @@ int j19_dp2_init(j19_dp2_context *ctx, U width, U height)
     ctx->texture.min_filter = ctx->texture.mag_filter = 1;
     ctx->width = ctx->viewport.right = width;
     ctx->height = ctx->viewport.bottom = height;
+    ctx->extra.scissor=ctx->viewport;
     for (i = 0; i < 16; i += 5) {
         ctx->transforms.world[i] = 0x3f800000u;
         ctx->transforms.view[i] = 0x3f800000u;
@@ -78,6 +79,7 @@ static int valid_context(const j19_dp2_context *ctx)
     return !((ctx->width | ctx->height) & SIGN) &&
         r->left < r->right && r->top < r->bottom &&
         r->right <= ctx->width && r->bottom <= ctx->height &&
+        j19_scissor_valid(&ctx->extra.scissor,ctx->width,ctx->height) &&
         (!ctx->stream_stride || ctx->stream_stride == 16 || ctx->stream_stride == 20 ||
          ctx->stream_stride == 24 || ctx->stream_stride == 28);
 }
@@ -185,6 +187,22 @@ static int state_change(j19_dp2_context *ctx, U extended, U op, const B *p)
         if (value > 1) return J19_DP2_BAD_STATE;
         e->zwriteenable = value;
         e->known |= J19_HAS_ZWRITEENABLE;
+    } else if (key==15) {
+        if (value>1) return J19_DP2_BAD_STATE;
+        e->alphatestenable=value;
+        e->known|=J19_HAS_ALPHATESTENABLE;
+    } else if (key==24) {
+        if (value>255) return J19_DP2_BAD_STATE;
+        e->alpharef=value;
+        e->known|=J19_HAS_ALPHAREF;
+    } else if (key==25) {
+        if (!value || value>8) return J19_DP2_BAD_STATE;
+        e->alphafunc=value;
+        e->known|=J19_HAS_ALPHAFUNC;
+    } else if (key==174) {
+        if (value>1) return J19_DP2_BAD_STATE;
+        e->scissortest=value;
+        e->known|=J19_HAS_SCISSORTEST;
     } else if (key == 19 || key == 20) {
         if (value < 1 || value > 10) return J19_DP2_UNSUPPORTED;
         if (key == 19) {
@@ -292,6 +310,7 @@ static int clear_rects(sink *dst, const j19_dp2_context *ctx, U pos,
                 r.bottom = y;
             }
         }
+        if (!j19_scissor_clip(&r,&ctx->extra)) continue;
         if (dst->used == dst->capacity) return J19_DP2_CAPACITY;
         if (dst->out) {
             j19_dp2_event *event = (j19_dp2_event *)dst->out + dst->used;
@@ -482,6 +501,7 @@ static int change_target(j19_dp2_context *ctx,const sink *dst,U op,const B *p)
         ctx->width=ctx->viewport.right=t->width;
         ctx->height=ctx->viewport.bottom=t->height;
         ctx->viewport.left=ctx->viewport.top=0;
+        ctx->extra.scissor=ctx->viewport;
         return J19_DP2_OK;
     }
     return J19_DP2_NO_TARGET;
@@ -528,10 +548,16 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
             }
             continue;
         }
-        if (op == VIEWPORT || op == CLEAR) {
+        if (op == VIEWPORT || op == CLEAR || op==SCISSOR) {
             if (!dst->events) return J19_DP2_UNSUPPORTED;
             if (n - at < 16) return J19_DP2_TRUNCATED;
-            if (op == VIEWPORT) {
+            if (op==SCISSOR) {
+                if (count!=1) return J19_DP2_BAD_COUNT;
+                j19_dp2_rect s={dword(c+at),dword(c+at+4),dword(c+at+8),dword(c+at+12)};
+                if (!j19_scissor_valid(&s,ctx->width,ctx->height)) return J19_DP2_BAD_STATE;
+                ctx->extra.scissor=s;
+                rc=J19_DP2_OK;
+            } else if (op == VIEWPORT) {
                 if (count != 1) return J19_DP2_BAD_COUNT;
                 rc = viewport(ctx, c + at);
             } else {

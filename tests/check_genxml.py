@@ -149,6 +149,16 @@ def validate(tables,data,textured=False,screen=False):
     check('PS','8 Pixel Dispatch Enable',1)
     check('SBE','Vertex URB Entry Read Offset',1)
     check('WM','Barycentric Interpolation Mode',1)
+    cutout=bool(textured and screen)
+    check('WM','Pixel Shader Kills Pixel',int(cutout))
+    check('BLEND_STATE_ENTRY','Alpha Test Enable',int(cutout))
+    check('BLEND_STATE_ENTRY','Alpha Test Function',5 if cutout else 0)
+    check('COLOR_CALC_STATE','Alpha Test Format',0)
+    check('COLOR_CALC_STATE','Alpha Reference Value As UNORM8',127 if cutout else 0)
+    check('SF','Scissor Rectangle Enable',1)
+    rect=(3,9,46,54) if cutout else (0,0,63,63)
+    for k,v in zip(('X Min','Y Min','X Max','Y Max'),rect):
+        check('SCISSOR_RECT','Scissor Rectangle '+k,v)
     check('VERTEX_BUFFERS','Buffer Starting Address',base+0x600)
     pos=16 if screen else 12
     stride=pos+4+8*textured
@@ -239,14 +249,16 @@ if __name__=='__main__':
     for tex,path in enumerate(sys.argv[4:]):
         data=Path(path).read_bytes()
         count=validate(tables,data,bool(tex),True)
-        for header,offset,bit in [(0x78120002,9,2),(0x78120002,9,128),(0x78130005,4,2),
-                                  (0x78150005,4,1),(0x78080003,4,4),(0x78090003+tex*2,10,2)]:
+        probes=[(0x78120002,9,2),(0x78120002,9,128),(0x78130005,4,2),(0x78150005,4,1),
+                (0x78080003,4,4),(0x78090003+tex*2,10,2),(0x78140001,7,2),(0x78130005,9,8)]
+        changes=[(data.index(header.to_bytes(4,'little'),4096)+offset,bit)
+                 for header,offset,bit in probes]+[(0x124,1),(0x146,1),(0x1c4,16)]
+        for at,bit in changes:
             bad=bytearray(data)
-            at=bad.index(header.to_bytes(4,'little'),4096)+offset
             bad[at]^=bit
             try:
                 validate(tables,bad,bool(tex),True)
             except AssertionError:
                 continue
             sys.exit(f"accepted altered screen state at {at}")
-        print(f'PASS: Mesa Gen7 XML, XYZRHW (TEX{tex}), {count} commands and 6 negative controls')
+        print(f'PASS: Mesa Gen7 XML, XYZRHW (TEX{tex}), {count} commands and {len(changes)} negative controls')

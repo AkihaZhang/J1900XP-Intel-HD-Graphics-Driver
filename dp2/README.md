@@ -58,3 +58,11 @@ cc -std=c11 -pedantic -Wall -Wextra -Werror -O2 j19_dp2.c test_dp2.c -o test_dp2
 ```
 
 测试覆盖两种索引布局、跨 65535 的基准索引、截断、边标志、跨调用状态、视口裁剪、容量和失败回滚。另对含状态、清除和多种绘制命令的样本逐位翻转，检查成功输出的边界或失败后的完整性。可以加 `-fsanitize=address,undefined` 运行内存和未定义行为检查。
+
+## Alpha 测试与裁剪
+
+扩展接口保留渲染状态 15、24、25、174 和 SETSCISSORRECT（79）。Alpha 参考值是 0–255 的整数。八种比较函数映射至 Gen7 BLEND_STATE，启用时同时设置 WM 的 Pixel Shader Kills Pixel 和 COLOR_CALC_STATE 的 UNORM8 参考值。相应像素程序均输出浮点 Alpha。关闭测试时硬件比较函数复位为 ALWAYS。
+
+裁剪矩形可大于视口，必须位于目标内。绘制只改变覆盖范围，保留视口变换。切换目标会把裁剪矩形恢复到整个新目标。清除操作遵守 COMPUTERECTS 与裁剪开关。空交集跳过清除，绘制用 Xmin 大于 Xmax 的空矩形。
+
+字段取自微软 [D3D9 渲染状态](https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3drenderstatetype)、[裁剪规则](https://learn.microsoft.com/en-us/windows/win32/direct3d9/scissor-test)、[DP2CLEAR](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2clear)，以及 Intel [VLV 2d 第 26、50 页](https://cdrdv2-public.intel.com/690878/intel-os-gfx-prm-vol2-cmd-ref-structures.pdf#page=26)、[2b 第 180 页](https://cdrdv2-public.intel.com/690874/intel-os-gfx-prm-vol2-cmd-ref-instructions.pdf#page=180)与[第 7 卷第 408 页](https://cdrdv2-public.intel.com/690890/intel-os-gfx-prm-vol7-3d-media-gpgpu.pdf#page=408)。

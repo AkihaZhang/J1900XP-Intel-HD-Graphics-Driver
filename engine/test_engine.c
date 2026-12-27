@@ -85,6 +85,12 @@ static void screen_fixture(const char *path,j19_dp2_draw v,const j19_texture *t)
     v.triangle.fvf=t?J19_XYZRHW_DIFFUSE_TEX1:J19_XYZRHW_DIFFUSE;
     for (U i=0;i<3;i++) v.triangle.v[i].rhw=0x3f000000u+(i<<23);
     v.triangle.state.known &= ~J19_HAS_LIGHTING;
+    if (t) {
+        v.extra.known=J19_HAS_ALPHATESTENABLE|J19_HAS_ALPHAFUNC|J19_HAS_ALPHAREF|J19_HAS_SCISSORTEST;
+        v.extra.alphatestenable=v.extra.scissortest=1;
+        v.extra.alphafunc=5; v.extra.alpharef=127;
+        v.extra.scissor=(j19_dp2_rect){3,9,47,55};
+    }
     CHECK(j19_engine_render(&a,&rt,storage,status,2,16,2,&v,t,&batch,&draw));
     CHECK(j19_engine_image(&a,storage,&batch,&draw,image,J19_DRAW_STORAGE));
     FILE *f=fopen(path,"wb");

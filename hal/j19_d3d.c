@@ -159,6 +159,7 @@ static HRESULT bind_target(j19_context *c,DD_SURFACE_LOCAL *target,DD_SURFACE_LO
         c->dp2.width=c->dp2.viewport.right=s->image.width;
         c->dp2.height=c->dp2.viewport.bottom=s->image.height;
         c->dp2.viewport.left=c->dp2.viewport.top=0;
+        c->dp2.extra.scissor=c->dp2.viewport;
     }
     c->target=s;
     ++s->refs;

@@ -21,7 +21,8 @@ int __stdcall trace(const unsigned char *dp, unsigned n, const unsigned char *vb
     static const unsigned writable[]={1,0,1,0,0};
     unsigned i, written, end, steps=0, rc=1;
     j19_dp2_context context;
-    j19_dp2_event events[2];
+    /* Single-threaded test entry. Keep growing decoded events off the stack. */
+    static j19_dp2_event events[2];
     const j19_dp2_draw *d=&events[1].data.draw;
     const j19_dp2_clear *c=&events[0].data.clear;
     j19_gtt_handle handle[RESOURCES];

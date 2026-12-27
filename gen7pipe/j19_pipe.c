@@ -35,12 +35,16 @@ static int settings(const j19_dp2_draw *d,U *blend,U *mask,U stage)
     U op=e->known&J19_HAS_BLENDOP ? e->blendop : 1;
     U color=e->known&J19_HAS_COLORWRITEENABLE ? e->colorwriteenable : 15;
     U enable=e->known&J19_HAS_ALPHABLENDENABLE ? e->alphablendenable : 0;
+    U test=e->known&J19_HAS_ALPHATESTENABLE ? e->alphatestenable : 0;
+    U func=e->known&J19_HAS_ALPHAFUNC ? e->alphafunc : 8;
     U screen=j19_screen_space(d->triangle.fvf);
     U fvf=screen?J19_XYZRHW_DIFFUSE:J19_XYZ_DIFFUSE;
     if (!stage || d->triangle.fvf!=(fvf|(stage==J19_DIFFUSE?0u:0x100u)) ||
         (s->known & ~31u) || (s->known&3)!=3 || s->zenable ||
         (!screen && (!(s->known&J19_HAS_LIGHTING) || s->lighting)) ||
-        s->cullmode<1 || s->cullmode>3 || (e->known&~511u) ||
+        s->cullmode<1 || s->cullmode>3 || (e->known&~J19_EXTRA_MASK) ||
+        test>1 || !func || func>8 || ((e->known&J19_HAS_ALPHAREF) && e->alpharef>255) ||
+        ((e->known&J19_HAS_SCISSORTEST) && e->scissortest>1) ||
         ((e->known&J19_HAS_FILLMODE) && e->fillmode!=3) ||
         ((e->known&J19_HAS_SHADEMODE) && e->shademode!=1 && e->shademode!=2) ||
         !src || src>10 || !dst || dst>10 || !op || op>5 || color>15 || enable>1 ||
@@ -52,6 +56,9 @@ static int settings(const j19_dp2_draw *d,U *blend,U *mask,U stage)
     /* D3DCOLORWRITEENABLE is RGBA, HW write-disable bits are BGRA. */
     color^=15;
     *mask=3u | (((color&10)|((color&1)<<2)|((color&4)>>2))<<24);
+    /* VLV 2d p.26. D3DCMP_ALWAYS is 8, COMPAREFUNCTION_ALWAYS is 0.
+     * All other values match. A disabled alpha test must select ALWAYS. */
+    if (test) *mask|=(1u<<16)|((func&7)<<13);
     return 1;
 }
 
@@ -96,6 +103,7 @@ int j19_pipe_with_texture(const j19_gtt_arena *a,const j19_dd_surface *rt,
     j19_draw_region vb;
     union { j19_draw_fragment flat; j19_textured_fragment uv; j19_screen_fragment screen; } draw;
     j19_target_fragment target;
+    j19_dp2_rect coverage;
     const unsigned char *vertices;
     U blend,mask,*p,*cmd,cull,address=0,stage,screen;
     if (!d) return 0;
@@ -110,6 +118,16 @@ int j19_pipe_with_texture(const j19_gtt_arena *a,const j19_dd_surface *rt,
     vb.gpu_base=state.gpu_base; vb.mapped_bytes=state.mapped_bytes;
     vb.gtt_bytes=state.gtt_bytes; vb.byte_offset=J19_VB;
     screen=j19_screen_space(d->triangle.fvf);
+    if ((d->extra.known&J19_HAS_SCISSORTEST) &&
+        !j19_scissor_valid(&d->extra.scissor,rt->width,rt->height)) return 0;
+    coverage=d->viewport;
+    if (j19_scissor_clip(&coverage,&d->extra)) {
+        target.page[72]=(coverage.top<<16)|coverage.left;
+        target.page[73]=((coverage.bottom-1)<<16)|(coverage.right-1);
+    } else {
+        /* VLV 7 p.408. Xmin > Xmax discards all polygons. */
+        target.page[72]=1; target.page[73]=0;
+    }
     if (tex && !texture_address(a,tex,rt,page,&address)) return 0;
     if (screen) {
         if (j19_draw_screen(d,&vb,&draw.screen,sizeof draw.screen)) return 0;
@@ -128,6 +146,8 @@ int j19_pipe_with_texture(const j19_gtt_arena *a,const j19_dd_surface *rt,
     for (U i=80;i<1024;i++) p[i]=0;
     for (U i=0;i<J19_PIPE_WORDS;i++) cmd[i]=0;
     p[J19_BLEND/4]=blend; p[J19_BLEND/4+1]=mask;
+    if ((mask&(1u<<16)) && (d->extra.known&J19_HAS_ALPHAREF))
+        p[J19_CC/4+1]=d->extra.alpharef; /* UNORM8, upper 24 bits zero */
     if (screen) {
         words(p+J19_VS/4,tex?screen_tex_vs:screen_vs,sizeof screen_vs/4);
     } else {
@@ -172,6 +192,7 @@ int j19_pipe_with_texture(const j19_gtt_arena *a,const j19_dd_surface *rt,
     cmd[49]=((tex?2u:1u)<<22)|(1u<<11)|(1u<<4);
     if ((d->extra.known&J19_HAS_SHADEMODE) && d->extra.shademode==1) cmd[59]=1;
     cmd[62]=0x78140001; cmd[63]=(1u<<29)|(1u<<11); /* WM perspective pixel */
+    if (mask&(1u<<16)) cmd[63]|=1u<<25; /* post-PS alpha kill, VLV 2b p.180 */
     cmd[64]=1u<<31;
     cmd[65]=0x78200006; cmd[66]=J19_PS; cmd[67]=tex?((1u<<27)|(2u<<18)):(1u<<18);
     cmd[69]=(31u<<24)|(1u<<10)|1;  /* 32 PS threads, attributes, SIMD8 */

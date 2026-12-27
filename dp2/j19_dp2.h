@@ -78,17 +78,41 @@ int j19_dp2_decode(const unsigned char *commands, j19_u32 command_bytes,
 #define J19_HAS_SRCBLEND          0x40u
 #define J19_HAS_DESTBLEND         0x80u
 #define J19_HAS_BLENDOP          0x100u
+#define J19_HAS_ALPHATESTENABLE  0x200u
+#define J19_HAS_ALPHAREF         0x400u
+#define J19_HAS_ALPHAFUNC        0x800u
+#define J19_HAS_SCISSORTEST     0x1000u
+#define J19_EXTRA_MASK          0x1fffu
 #define J19_EDGE_ALL              0x700u
+
+typedef struct j19_dp2_rect {
+    j19_u32 left, top, right, bottom; /* half open */
+} j19_dp2_rect;
 
 typedef struct j19_dp2_extra {
     j19_u32 known; /* Independent of j19_dp2_state.known. */
     j19_u32 fillmode, shademode, zwriteenable, zfunc, alphablendenable, colorwriteenable;
     j19_u32 srcblend, destblend, blendop;
+    j19_u32 alphatestenable, alpharef, alphafunc, scissortest;
+    j19_dp2_rect scissor; /* target-relative, valid even when disabled */
 } j19_dp2_extra;
 
-typedef struct j19_dp2_rect {
-    j19_u32 left, top, right, bottom; /* half open */
-} j19_dp2_rect;
+static inline int j19_scissor_valid(const j19_dp2_rect *s,j19_u32 width,j19_u32 height)
+{
+    return s->left<=s->right && s->top<=s->bottom && s->right<=width && s->bottom<=height;
+}
+/* Clip the coverage only. Never replace the viewport used by the VS/SF. */
+static inline int j19_scissor_clip(j19_dp2_rect *r,const j19_dp2_extra *e)
+{
+    if ((e->known&J19_HAS_SCISSORTEST) && e->scissortest) {
+        const j19_dp2_rect *s=&e->scissor;
+        if (r->left<s->left) r->left=s->left;
+        if (r->top<s->top) r->top=s->top;
+        if (r->right>s->right) r->right=s->right;
+        if (r->bottom>s->bottom) r->bottom=s->bottom;
+    }
+    return r->left<r->right && r->top<r->bottom;
+}
 
 #define J19_HAS_WORLD      0x01u
 #define J19_HAS_VIEW       0x02u
