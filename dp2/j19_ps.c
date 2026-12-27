@@ -50,7 +50,8 @@ int j19_ps_compile(const B *code,U bytes,j19_ps *out)
         /* Only exact instruction tokens, including length and controls.
          * DCL, MOV have two parameters. All others here have three. */
         if (tag!=0x0200001f && tag!=0x02000001 && tag!=0x03000002 &&
-            tag!=0x03000003 && tag!=0x03000005 && tag!=0x03000042) return 0;
+            tag!=0x03000003 && tag!=0x03000005 && tag!=0x03000008 &&
+            tag!=0x03000009 && tag!=0x03000042) return 0;
         U size=(tag>>24)*4;
         if (size>bytes-at) return 0;
         U d=token(code+at),a=token(code+at+4),b=size==12?token(code+at+8):0;

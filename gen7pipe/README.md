@@ -28,6 +28,8 @@ DirectDraw 的 16 位点采样缩放使用 [Valleyview 卷 7](https://cdrdv2-pub
 
 [指令模板](eu/ps_alu.asm)支持 MOV、ADD、SUB、MUL 及其饱和形式。SUB 使用第二源取负的加法实现。每个写入的分量使用一条 SIMD8 指令。源重排与部分写入组合时逐分量跟踪寄存器，未写入的分量保留原值。算术模板只设置通用寄存器编号和源取负位。[常量模板](eu/ps_imm.asm)还填入通过检查的单精度立即数。包含采样时，最长程序恰好占用状态页的 0x440 到 0x5ff。顶点数据从 0x600 开始。
 
+DP3 和 DP4 使用 g96 和 g97 暂存每个像素的乘积及累加值。SIMD8 的八个通道各对应独立像素，使用逐分量乘法与加法，最终再按掩码复制和饱和。程序在发射前计算实际指令条数，包括点积展开、分量写入和常量装载，超过 20 条算术指令则拒绝创建。测试核对了正好用满和超出一条的边界，浮点舍入仍待硬件校验。
+
 设置 `J19_MESA_TOOLS` 为含有 Mesa i965_asm 和 i965_disasm 的目录后运行 `python verify.py`，可额外对照根据测试向量单独生成的汇编结果。普通测试默认运行独立的指令解释器和像素计算模型。支持上述小程序不代表满足 [Shader Model 2.0 的完整要求](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx9-graphics-reference-asm-ps-registers-ps-2-0)。驱动未向 XP 宣告该能力。
 
 ## vs_2_0 位置变换

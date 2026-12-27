@@ -48,15 +48,18 @@ def oracle(code,color,texel,constants):
         vec=list(temps.get(dst,[None]*4))
         for i in range(4):
             if not mask&(1<<i): continue
-            def value(r):
+            def value(r,j=i):
                 k,channels,neg=read(r)
-                x=temps[k]['xyzw'.index(channels[i])]
+                x=temps[k]['xyzw'.index(channels[j])]
                 assert x is not None
                 return -x if neg else x
-            x=value(a)
-            if cmd!=1:
-                y=value(b)
-                x={2:x+y,3:x-y,5:x*y}[cmd]
+            if cmd in (8,9):
+                x=sum(value(a,j)*value(b,j) for j in range(cmd-5))
+            else:
+                x=value(a)
+                if cmd!=1:
+                    y=value(b)
+                    x={2:x+y,3:x-y,5:x*y}[cmd]
             vec[i]=max(0.,min(x,1.)) if sat else x
         temps[dst]=vec
     return tuple(temps[OUT])
@@ -77,7 +80,7 @@ def model(program,texels,colors,sample):
             assert op0==0x00600001 and a==0 and 64<=dst<80
             regs[dst]=unpack('<f',pack('<I',b))*8
             continue
-        assert 16<=dst<=63 or 80<=dst<=95 or 124<=dst<=127
+        assert 16<=dst<=63 or 80<=dst<=97 or 124<=dst<=127
         assert a&~0x4fe0==0x008d0000
         x=regs[(a>>5)&127]
         if a&0x4000: x=[-v for v in x]
@@ -113,13 +116,22 @@ def assemble(code,sample,constants):
         if any(src==dst and sw!='xyzw' for src,sw,_ in operands):
             target=spare
             spare+=4
-        for c in range(4):
-            if not mask&(1<<c): continue
-            name={1:'mov',2:'add',3:'add',5:'mul'}[cmd]+('.sat' if sat else '')
-            text+=name+'(8) g%d<1>F'%(target+c)
+        def source(c):
+            result=''
             for j,(src,sw,neg) in enumerate(operands):
                 sign='-' if neg^(j==1 and cmd==3) else ''
-                text+=' '+sign+'g%d<8,8,1>F'%(regs[src]['xyzw'.index(sw[c])])
+                result+=' '+sign+'g%d<8,8,1>F'%regs[src]['xyzw'.index(sw[c])]
+            return result
+        dot=cmd in (8,9)
+        if dot:
+            for c in range(cmd-5):
+                text+='mul(8) g%d<1>F'%(97 if c else 96)+source(c)+' { align1 1Q };\n'
+                if c: text+='add(8) g96<1>F g96<8,8,1>F g97<8,8,1>F { align1 1Q };\n'
+        for c in range(4):
+            if not mask&(1<<c): continue
+            name={1:'mov',2:'add',3:'add',5:'mul',8:'mov',9:'mov'}[cmd]+('.sat' if sat else '')
+            text+=name+'(8) g%d<1>F'%(target+c)
+            text+=' g96<8,8,1>F' if dot else source(c)
             text+=' { align1 1Q };\n'
         regs[dst]=[target+c if mask&(1<<c) else old for c,old in enumerate(regs[dst])]
     text+=base[base.index('sendc(8)'):]
@@ -132,7 +144,7 @@ def assemble(code,sample,constants):
 def check(page,code,sample=True,constants=None):
     constants=constants or {}
     start=0x440
-    end=start+16*((7 if sample else 4)+sum(x[-1].bit_count() for x in code)+4*len(constants)+1)
+    end=start+16*((7 if sample else 4)+sum(x[-1].bit_count()+{8:5,9:7}.get(x[0],0) for x in code)+4*len(constants)+1)
     assert end<=0x600 and not any(page[end:0x600])
     program=bytes(page[start:end])
     ref=(Path(__file__).resolve().parents[1]/'build/texture.fixture').read_bytes()
@@ -248,6 +260,34 @@ class Shaders(unittest.TestCase):
             before=d.summary()
             assert d.textured(c,prefix+make(4,blob(code)))==(UNPARSED,4+len(prefix))
             assert d.summary()==before and d.textured(c,use(3))==(UNPARSED,4)
+        d.close()
+
+    def test_dots(self):
+        d,c=setup(D3D)
+        cases=[]
+        for k in (8,9):
+            for mask in range(1,16):
+                cases.append((alu(k,0,(0,'yzxw',True),(V,'wzyx',bool(mask&1)),bool(mask&2),mask),
+                              output(0)))
+        cases.extend([
+            # DP3 does not need w. DP4 with both sources aliased reads
+            # every original channel before writing the replicated scalar.
+            (alu(1,11,V,mask=7),alu(8,0,11,0),output(0)),
+            (alu(9,0,0,0),output(0)),
+            # Exactly twenty SIMD8 ALUs, plus prologue and EOT.
+            (alu(9,0,0,V,mask=1),alu(9,0,V,0,mask=8),output(0)),
+            (alu(8,0,0,16,True,7),output(0))])
+        for i in range(0,len(cases),8):
+            group=cases[i:i+8]
+            cmd=TSTART+BIND+b''.join(make(1,blob(x))+use(1)+TTRI+use(0)+drop(1) for x in group)
+            assert d.textured(c,cmd)==(0,0)
+            for j,code in enumerate(group):
+                check(d.plan(j)[0],code,constants={16:(0.,)*4} if code[-2][3]==16 else None)
+            assert not d.step()
+        for invalid in ((alu(1,11,V,mask=7),alu(9,0,11,0,mask=1),output(0)),
+                        (alu(1,11,V,mask=7),alu(8,0,(11,'wzyx',False),V,mask=1),output(0)),
+                        (alu(9,0,0,V,mask=3),alu(9,0,V,0,mask=8),output(0))):
+            assert d.textured(c,make(2,blob(invalid)))==(UNPARSED,4)
         d.close()
 
     def test_lifetime(self):

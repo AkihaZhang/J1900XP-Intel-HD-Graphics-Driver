@@ -123,6 +123,7 @@ cc -std=c11 -pedantic -Wall -Wextra -Werror -O2 j19_dp2.c j19_ps.c j19_vs.c test
 - 56 使用非零句柄切换程序。零恢复固定功能，保留先前纹理阶段状态。55 删除已解除绑定的程序。当前拒绝直接删除绑定中的程序。
 - [解析器](j19_ps.c)检查版本、[指令长度和控制字段](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/instruction-token)、注释长度、寄存器类型、写掩码、读取前定义和唯一的末尾 END。保留已校验的向量操作，每次绘制携带自己的副本。
 - 可用 v0 漫反射输入和单次 [texld r0, t0, s0](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/texld---ps-2-0)。无采样程序目前要求顶点布局不带纹理坐标。支持 r0 到 r11，每个程序的常量装载与算术指令合计最多五条，包括最后的 [mov oC0](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx9-graphics-reference-asm-ps-registers-output-color)。可选饱和运算，暂不支持分支和通用顶点程序。
+- 支持 [dp3](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dp3---ps) 和 [dp4](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dp4---ps)。分别对重排后的前三个或全部四个分量做点积，再写到指定分量。点积即便只写入 Alpha，也需要验证所有参与点积的源分量。
 - 临时向量支持 15 种非空[目的写掩码](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx9-graphics-reference-asm-ps-registers-modifiers-write-mask)。例如先写入 r1.rgb，再设置 r1.a，可以组合出完整的 r1。每次只检查本次输出会读取的源分量，重排引用的分量必须已有值。读取未初始化通道会拒绝整个批次。
 - 算术源支持 [ps_2_0 分量选择](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx9-graphics-reference-asm-ps-registers-modifiers-source-register-swizzling)的 xyzw、xxxx、yyyy、zzzz、wwww、yzxw、zxyw 和 wzyx，可分别[取负](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx9-graphics-reference-asm-ps-registers-modifiers-source)。拒绝其他重排、相对寻址和未实现的修饰符。texld 仍使用固定参数，最终 mov oC0 要求完整、未经修饰的源。
 

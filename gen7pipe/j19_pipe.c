@@ -19,11 +19,11 @@ static void words(U *dst,const U *source,U n)
 {
     for (U i=0;i<n;i++) dst[i]=source[i];
 }
-/* A maximum of seven input instructions, five RGBA operations, one send.
+/* A maximum of seven input instructions, twenty SIMD8 ALUs, one send.
  * The validated IR selects a template, GRF numbers and finite immediates.
  * g12..15 are v0, g16..63 are r0..11, g64..79 are constants,
- * g80..95 are new versions of aliased inputs, g124..127 hold oC0. */
-_Static_assert(J19_PS+(7+4*J19_PS_ALUS+1)*16<=J19_VB && sizeof ps_alu==8*16 &&
+ * g80..95 are renamed inputs, g96..97 reduce dots, g124..127 hold oC0. */
+_Static_assert(J19_PS+(7+J19_PS_EU_BUDGET+1)*16<=J19_VB && sizeof ps_alu==8*16 &&
                sizeof ps_imm==16 && 64+4*(J19_PS_ALUS-1)<=80 &&
                80+4*(J19_PS_ALUS-1)<=96 && J19_PS_CONSTANTS<=32,
                "programmable PS bounds");
@@ -35,6 +35,16 @@ static U ps_reg(U reg,U mask,const unsigned char *bank,U c)
         return base+c;
     }
     return reg==J19_PS_V0?12+c:bank[reg*4+c];
+}
+static U *ps_math(U *p,U index,U dst,U x,U y,U neg)
+{
+    const U *inst=ps_alu+4*index;
+    p[0]=inst[0];
+    p[1]=(inst[1]&~(127u<<21))|(dst<<21);
+    p[2]=((inst[2]&~(127u<<5))|(x<<5))^((neg&1)<<14);
+    /* Template 0 is MOV. Template 2 already negates the second source. */
+    p[3]=(index&3)?((inst[3]&~(127u<<5))|(y<<5))^((neg&2)<<13):0;
+    return p+4;
 }
 static void emit_ps(U *p,const j19_dp2_draw *d)
 {
@@ -59,7 +69,19 @@ static void emit_ps(U *p,const j19_dp2_draw *d)
         const j19_ps_alu *a=ps->alu+i;
         U op=a->op&127;
         U index=op==J19_PS_MOV?0:op==J19_PS_ADD?1:op==J19_PS_SUB?2:3;
-        const U *inst=ps_alu+4*(index+((a->op&J19_PS_SAT)?4:0));
+        U dot=j19_ps_dot(op);
+        if (dot) {
+            /* SIMD8 lanes are pixels, not XYZW components. Accumulate
+             * without saturation, then broadcast the final scalar only. */
+            for (U c=0;c<dot;c++) {
+                U x=ps_reg(a->a,mask,bank,(a->lhs>>(c*2))&3);
+                U y=ps_reg(a->b,mask,bank,(a->rhs>>(c*2))&3);
+                p=ps_math(p,3,c?97:96,x,y,a->neg);
+                if (c) p=ps_math(p,1,96,96,97,0);
+            }
+            index=0;
+        }
+        if (a->op&J19_PS_SAT) index+=4;
         U dest=a->dst==J19_PS_OC0?124:16+4*(U)a->dst;
         /* Each component becomes an EU instruction. When the horizontal
          * source is also written, keep its original four GRFs live for
@@ -70,14 +92,9 @@ static void emit_ps(U *p,const j19_dp2_draw *d)
         }
         for (U c=0;c<4;c++) {
             if (!(a->write&(1u<<c))) continue;
-            U x=ps_reg(a->a,mask,bank,(a->lhs>>(c*2))&3);
-            U y=op==J19_PS_MOV?0:ps_reg(a->b,mask,bank,(a->rhs>>(c*2))&3);
-            p[0]=inst[0];
-            p[1]=(inst[1]&~(127u<<21))|((dest+c)<<21);
-            p[2]=((inst[2]&~(127u<<5))|(x<<5))^((U)(a->neg&1)<<14);
-            /* SUB already negates the second source. */
-            p[3]=op==J19_PS_MOV?0:((inst[3]&~(127u<<5))|(y<<5))^((U)(a->neg&2)<<13);
-            p+=4;
+            U x=dot?96:ps_reg(a->a,mask,bank,(a->lhs>>(c*2))&3);
+            U y=dot || op==J19_PS_MOV?0:ps_reg(a->b,mask,bank,(a->rhs>>(c*2))&3);
+            p=ps_math(p,index,dest+c,x,y,dot?0:a->neg);
         }
         /* Commit the written components together after reading all inputs.
          * Other components keep their previous physical GRFs. */

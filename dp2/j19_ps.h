@@ -3,8 +3,10 @@
  * Temporary indices 0..11, diffuse input V0, write-only output OC0.
  * No raw token, native opcode, address, or application pointer survives. */
 enum {
-    J19_PS_MOV=1, J19_PS_ADD=2, J19_PS_SUB=3, J19_PS_MUL=5, J19_PS_SAT=128,
-    J19_PS_V0=12, J19_PS_OC0=13, J19_PS_C0=16, J19_PS_CONSTANTS=32, J19_PS_ALUS=5, J19_PS_LIMIT=8
+    J19_PS_MOV=1, J19_PS_ADD=2, J19_PS_SUB=3, J19_PS_MUL=5,
+    J19_PS_DP3=8, J19_PS_DP4=9, J19_PS_SAT=128,
+    J19_PS_V0=12, J19_PS_OC0=13, J19_PS_C0=16, J19_PS_CONSTANTS=32, J19_PS_ALUS=5, J19_PS_LIMIT=8,
+    J19_PS_EU_BUDGET=20
 };
 enum { J19_XYZW=0xe4 };
 typedef struct {
@@ -49,24 +51,35 @@ static inline int j19_ps_selector(unsigned s)
     return s==J19_XYZW || s==0 || s==0x55 || s==0xaa || s==0xff ||
            s==0xc9 || s==0xd2 || s==0x1b;
 }
+static inline unsigned j19_ps_dot(unsigned op)
+{
+    return op==J19_PS_DP3?3:op==J19_PS_DP4?4:0;
+}
 /* Check again at emission, independently of handle lookup. Every source component
  * must be defined before use. The texture prologue loads r0, if present. */
 static inline int j19_ps_valid(const j19_ps *p)
 {
     if (!p->count || p->count>J19_PS_ALUS || p->sample>1 || p->diffuse>1 ||
         p->defined>J19_PS_CONSTANTS || (p->defined && !j19_ps_finite(p->literal))) return 0;
+    unsigned instructions=0;
     unsigned initial=p->sample|((unsigned)p->diffuse<<J19_PS_V0);
     unsigned live[4]={initial,initial,initial,initial};
     for (unsigned i=0;i<p->count;i++) {
         const j19_ps_alu *a=p->alu+i;
         unsigned op=a->op&127;
-        if (op!=J19_PS_MOV && op!=J19_PS_ADD && op!=J19_PS_SUB && op!=J19_PS_MUL)
+        unsigned n=j19_ps_dot(op);
+        if (!n && op!=J19_PS_MOV && op!=J19_PS_ADD && op!=J19_PS_SUB && op!=J19_PS_MUL)
             return 0;
+        /* Dot results are scalar. Even a single destination component
+         * consumes three or four source components, after swizzling. */
+        unsigned read=n?(1u<<n)-1:a->write;
+        if (n) instructions+=2*n-1; /* n products, n-1 additions */
+        for (unsigned m=a->write;m;m&=m-1) ++instructions;
         if (!a->write || a->write>15 || !j19_ps_selector(a->lhs) || a->neg>3 ||
-            !j19_ps_readable(a->a,live,a->lhs,a->write)) return 0;
+            !j19_ps_readable(a->a,live,a->lhs,read)) return 0;
         if (op==J19_PS_MOV) {
             if (a->b || a->rhs || a->neg>1) return 0;
-        } else if (!j19_ps_readable(a->b,live,a->rhs,a->write) || !j19_ps_selector(a->rhs) ||
+        } else if (!j19_ps_readable(a->b,live,a->rhs,read) || !j19_ps_selector(a->rhs) ||
                    (a->a>=J19_PS_C0 && a->b>=J19_PS_C0 && a->a!=a->b)) return 0;
         if (i+1==p->count) {
             if (a->dst!=J19_PS_OC0 || a->op!=J19_PS_MOV || a->lhs!=J19_XYZW ||
@@ -76,8 +89,8 @@ static inline int j19_ps_valid(const j19_ps *p)
             for (unsigned c=0;c<4;c++) if (a->write&(1u<<c)) live[c]|=1u<<a->dst;
         }
     }
-    unsigned slots=p->count;
-    for (unsigned mask=j19_ps_mask(p);mask;mask&=mask-1) ++slots;
-    return slots<=J19_PS_ALUS;
+    unsigned constants=0;
+    for (unsigned mask=j19_ps_mask(p);mask;mask&=mask-1) ++constants;
+    return p->count+constants<=J19_PS_ALUS && instructions+4*constants<=J19_PS_EU_BUDGET;
 }
 int j19_ps_compile(const unsigned char *,unsigned,j19_ps *);
