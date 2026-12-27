@@ -8,6 +8,10 @@
 #endif
 
 typedef unsigned int j19_u32;
+#define J19_XYZ            0x002u
+#define J19_XYZRHW         0x004u
+#define J19_XYZ_TEX1       0x102u
+#define J19_XYZRHW_TEX1    0x104u
 #define J19_XYZ_DIFFUSE    0x042u
 #define J19_XYZRHW_DIFFUSE 0x044u
 #define J19_XYZ_DIFFUSE_TEX1 0x142u
@@ -22,6 +26,13 @@ static inline j19_u32 j19_fvf_stride(j19_u32 fvf)
     case J19_XYZRHW_DIFFUSE_TEX1: return 28;
     default: return 0;
     }
+}
+/* The private VF always carries a color. The DP2 source need not have
+ * one. Keep input bounds distinct from the packed GPU vertex stride. */
+static inline j19_u32 j19_input_stride(j19_u32 fvf)
+{
+    j19_u32 gpu=j19_fvf_stride(fvf|0x40u);
+    return gpu && !(fvf&0x40u)?gpu-4:gpu;
 }
 static inline int j19_screen_space(j19_u32 fvf)
 {

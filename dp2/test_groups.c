@@ -20,7 +20,8 @@ static void compare(U *cmd,U bytes,U fvf,U stride,U expect,U groups)
     j19_dp2_buffer b[2]={{1,J19_VERTEX_BUFFER,sizeof vb,vb},{2,J19_INDEX_BUFFER,sizeof ib,ib}};
     j19_dp2_resources list={b,2,0,0};
     j19_dp2_context a,c,orig;
-    U n,k,count,end,i=0,cap=J19_GROUP_BYTES/(3*stride);
+    U n,k,count,end,i=0,cap=J19_GROUP_BYTES/(3*j19_fvf_stride(fvf|0x40));
+    CHECK(stride==j19_input_stride(fvf));
     CHECK(!j19_dp2_init(&a,640,480));
     orig=c=a;
     memset(&box,0xa5,sizeof box);
@@ -39,6 +40,9 @@ static void compare(U *cmd,U bytes,U fvf,U stride,U expect,U groups)
         CHECK(i<n && !memcmp(&g->first,&singles[i],sizeof g->first));
         if (g->first.kind==J19_DP2_CLEAR) { CHECK(!g->triangles); i++; continue; }
         CHECK(g->triangles && g->triangles<=cap);
+        CHECK(g->first.data.draw.triangle.fvf==(fvf|0x40));
+        if (!(fvf&0x40)) for (U j=0;j<g->triangles;j++) for (U lane=0;lane<3;lane++)
+            CHECK(singles[i+j].data.draw.triangle.v[lane].argb==UINT_MAX);
         for (U j=1;j<g->triangles;j++) {
             const j19_dp2_payload *p=g->more+j-1;
             CHECK(i+j<n);
@@ -57,10 +61,10 @@ static void compare(U *cmd,U bytes,U fvf,U stride,U expect,U groups)
 #define OP(id,count) ((id)|((count)<<16))
 int main(void)
 {
-    const U formats[]={0x42,0x44,0x142,0x144};
+    const U formats[]={0x42,0x44,0x142,0x144,2,4,0x102,0x104};
     for (U j=0;j<sizeof vb;j++) vb[j]=(B)(next()>>21);
-    for (U f=0;f<4;f++) {
-        U fvf=formats[f],stride=j19_fvf_stride(fvf),cap=J19_GROUP_BYTES/(3*stride);
+    for (U f=0;f<sizeof formats/sizeof *formats;f++) {
+        U fvf=formats[f],stride=j19_input_stride(fvf),cap=J19_GROUP_BYTES/(3*j19_fvf_stride(fvf|0x40));
         for (U i=1;i<=16*cap;i++) {
             U cmd[]={OP(50,1),0,stride,OP(52,1),4,0,i};
             compare(cmd,sizeof cmd,fvf,stride,i,(i+cap-1)/cap);

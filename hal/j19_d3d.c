@@ -594,12 +594,12 @@ static DWORD APIENTRY draw2(D3DNTHAL_DRAWPRIMITIVES2DATA *p)
     if (hr!=DD_OK) return DXRET(p,hr);
     /* Single buffering. SWAP and REQ* are hints, never exchange buffers.
      * EXECUTEBUFFER would also require updating the runtime's state array. */
-    if ((p->dwFlags&~0x3du) || !j19_fvf_stride(p->dwVertexType))
+    if ((p->dwFlags&~0x3du) || !j19_input_stride(p->dwVertexType))
         return DXRET(p,DDERR_UNSUPPORTED);
     stride=p->dwVertexSize; /* aliases ddrval */
     if (!p->dwCommandLength || !p->lpDDCommands || p->dwCommandLength>MAX_CAPTURE ||
         p->dwCommandOffset>UINT_MAX-p->dwCommandLength ||
-        stride!=j19_fvf_stride(p->dwVertexType) ||
+        stride!=j19_input_stride(p->dwVertexType) ||
         p->dwVertexLength>MAX_CAPTURE/stride) return DXRET(p,DDERR_INVALIDPARAMS);
     bytes=stride*p->dwVertexLength;
     if (p->dwVertexOffset>UINT_MAX-bytes) return DXRET(p,DDERR_INVALIDPARAMS);

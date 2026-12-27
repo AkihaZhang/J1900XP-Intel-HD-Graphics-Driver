@@ -20,6 +20,7 @@ typedef struct sink {
     void *out; /* null during validation */
     U events, capacity, used;
     U per_group, fill, last_pos;
+    U input_fvf; /* source format; never infer it from stride alone */
     const j19_dp2_buffer *buffers;
     U buffer_count;
     const j19_dp2_target *targets;
@@ -86,15 +87,20 @@ static int element(const B *p,U offset,U type,U usage)
 }
 static U declaration_format(const B *p,U count)
 {
-    if (count<2 || count>4) return 0;
+    if (!count || count>4) return 0;
     const B *last=p+(count-1)*8;
     if (dword(last)==255 && dword(last+4)==17) --count;
-    if (count!=2 && count!=3) return 0;
+    if (!count || count>3) return 0;
     U transformed=element(p,0,3,9);
     if (!transformed && !element(p,0,2,0)) return 0;
-    U color=transformed?16:12;
-    if (!element(p+8,color,4,10) || (count==3 && !element(p+16,color+4,1,5))) return 0;
-    return (transformed?J19_XYZRHW_DIFFUSE:J19_XYZ_DIFFUSE)|(count==3?0x100:0);
+    U offset=transformed?16:12,idx=1;
+    U format=transformed?J19_XYZRHW:J19_XYZ;
+    if (idx<count && element(p+8*idx,offset,4,10)) {
+        format|=0x40;
+        ++idx; offset+=4;
+    }
+    if (idx<count && element(p+8*idx,offset,1,5)) { format|=0x100; ++idx; }
+    return idx==count?format:0;
 }
 static j19_declaration *lookup_decl(j19_dp2_context *ctx,U handle)
 {
@@ -136,7 +142,7 @@ static int declaration(j19_dp2_context *ctx,U op,const B *p,U bytes,U *taken)
         ctx->shader_fvf=slot->fvf;
         ctx->declaration=h;
     } else {
-        if (h && !j19_fvf_stride(h)) return J19_DP2_UNSUPPORTED;
+        if (h && !j19_input_stride(h)) return J19_DP2_UNSUPPORTED;
         ctx->shader_fvf=h?h:UINT_MAX;
         ctx->declaration=0;
     }
@@ -148,7 +154,7 @@ static int valid_declarations(const j19_dp2_context *ctx)
     for (U i=0;i<J19_DECL_LIMIT;i++) {
         const j19_declaration *s=ctx->declarations+i;
         if (!s->handle && !s->fvf) continue;
-        if (!(s->handle&1) || !j19_fvf_stride(s->fvf)) return 0;
+        if (!(s->handle&1) || !j19_input_stride(s->fvf)) return 0;
         if (s->handle==ctx->declaration && s->fvf==ctx->shader_fvf) bound=1;
         for (U j=0;j<i;j++) if (ctx->declarations[j].handle==s->handle) return 0;
     }
@@ -163,15 +169,10 @@ static int valid_context(const j19_dp2_context *ctx)
         r->left < r->right && r->top < r->bottom &&
         r->right <= ctx->width && r->bottom <= ctx->height &&
         j19_scissor_valid(&ctx->extra.scissor,ctx->width,ctx->height) &&
-        (!ctx->stream_stride || ctx->stream_stride == 16 || ctx->stream_stride == 20 ||
+        (!ctx->stream_stride || ctx->stream_stride == 12 || ctx->stream_stride == 16 || ctx->stream_stride == 20 ||
          ctx->stream_stride == 24 || ctx->stream_stride == 28);
 }
 
-static U layout(U stride)
-{
-    return stride == 28 ? J19_XYZRHW_DIFFUSE_TEX1 : stride == 16 ? J19_XYZ_DIFFUSE :
-           stride == 24 ? J19_XYZ_DIFFUSE_TEX1 : J19_XYZRHW_DIFFUSE;
-}
 static int texture_change(j19_dp2_context *ctx, U stage, U key, U value)
 {
     j19_dp2_texture *t = &ctx->texture;
@@ -565,7 +566,7 @@ static void unpack(sink *dst, const B *v, U stride, U pos, const U start[3],
     if (t) {
         t->command_offset = pos;
         t->vertex_offset = start[0];
-        t->fvf = layout(stride);
+        t->fvf = dst->input_fvf|0x40u;
         t->state = ctx->state;
         verts=t->v;
     }
@@ -574,12 +575,12 @@ static void unpack(sink *dst, const B *v, U stride, U pos, const U start[3],
         verts[i].x = dword(p);
         verts[i].y = dword(p + 4);
         verts[i].z = dword(p + 8);
-        int screen=j19_screen_space(layout(stride));
+        int screen=j19_screen_space(dst->input_fvf|0x40u);
         verts[i].rhw = screen ? dword(p + 12) : 0;
-        verts[i].argb = dword(p + (screen ? 16 : 12));
+        verts[i].argb = (dst->input_fvf&0x40)?dword(p+(screen?16:12)):0xffffffffu;
         if (uv) {
-            uv[i][0]=stride>=24?dword(p+stride-8):0;
-            uv[i][1]=stride>=24?dword(p+stride-4):0;
+            uv[i][0]=(dst->input_fvf&0x100)?dword(p+stride-8):0;
+            uv[i][1]=(dst->input_fvf&0x100)?dword(p+stride-4):0;
         }
     }
 }
@@ -740,7 +741,8 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
 {
     U at = 0;
     dst->used=dst->fill=dst->last_pos=0;
-    dst->per_group=dst->events==2?J19_GROUP_BYTES/(3*stride):1;
+    U output_stride=j19_fvf_stride(dst->input_fvf|0x40u);
+    dst->per_group=dst->events==2?J19_GROUP_BYTES/(3*output_stride):1;
     while (at < n) {
         U op, count, i, records;
         int rc;
@@ -840,9 +842,9 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
                     ctx->stream_handle=ctx->stream_offset=0;
                     ctx->shader_fvf = UINT_MAX;
                 } else {
-                    if (!j19_fvf_stride(handle))
+                    if (!j19_input_stride(handle))
                         return J19_DP2_UNSUPPORTED;
-                    if (handle != (layout(stride)))
+                    if (handle != dst->input_fvf)
                         return J19_DP2_STREAM;
                     ctx->shader_fvf = handle;
                 }
@@ -870,7 +872,7 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
             continue;
         }
         if (ctx->shader_fvf &&
-            ctx->shader_fvf != (layout(stride)))
+            ctx->shader_fvf != dst->input_fvf)
             return J19_DP2_STREAM;
         if (op == ISTRIP || op == IFAN) {
             U base;
@@ -922,7 +924,7 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
             if (indexed && !dst->events) return J19_DP2_UNSUPPORTED;
             if (count > (n - at) / (indexed?24:12)) return J19_DP2_TRUNCATED;
             if (ctx->stream_stride != stride ||
-                ((op==DRAW2 || op==DRAW_INDEXED2) && stride!=20 && stride!=28)) return J19_DP2_STREAM;
+                ((op==DRAW2 || op==DRAW_INDEXED2) && !j19_screen_space(dst->input_fvf|0x40u))) return J19_DP2_STREAM;
             if (ctx->stream_handle) {
                 const j19_dp2_buffer *b=find_buffer(dst,ctx->stream_handle,J19_VERTEX_BUFFER);
                 if (!b) return J19_DP2_NO_BUFFER;
@@ -1027,8 +1029,10 @@ static int decode(j19_dp2_context *ctx, U events, const B *commands, U command_b
         if (i==dst.target_count || dst.targets[i].role!=J19_TARGET_DEPTH) return J19_DP2_NO_TARGET;
         if (dst.targets[i].busy) return J19_DP2_BUFFER_BUSY;
     }
-    stride=j19_fvf_stride(fvf);
-    if (!stride || (!events && stride>=24)) return J19_DP2_UNSUPPORTED;
+    stride=j19_input_stride(fvf);
+    if (!stride || (!events && fvf!=J19_XYZ_DIFFUSE && fvf!=J19_XYZRHW_DIFFUSE))
+        return J19_DP2_UNSUPPORTED;
+    dst.input_fvf=fvf;
 
     /* Validate up front, replay only immutable snapshots. Both passes start
      * with exactly the caller's original state. No callbacks are allowed. */
