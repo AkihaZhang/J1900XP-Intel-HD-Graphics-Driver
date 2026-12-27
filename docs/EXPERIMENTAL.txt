@@ -1,4 +1,4 @@
-J1900XP Intel HD Graphics Driver 0.3.0-alpha.1
+J1900XP Intel HD Graphics Driver 0.4.0-alpha.1
 Windows XP SP2 / SP3 x86   PCI VEN_8086 & DEV_0F31
 
 先检测，保留原系统

@@ -55,7 +55,7 @@ ULONG APIENTRY DrvGetModes(HANDLE port, ULONG bytes, DEVMODEW *out) {
             DEVMODEW *o=&out[i];
             zero(o,sizeof *o);
             copy_bytes(o->dmDeviceName,L"j19disp",sizeof L"j19disp");
-            o->dmSpecVersion=DM_SPECVERSION; o->dmDriverVersion=0x0300;
+            o->dmSpecVersion=DM_SPECVERSION; o->dmDriverVersion=0x0400;
             o->dmSize=sizeof *o; o->dmBitsPerPel=list[i].BitsPerPlane;
             o->dmPelsWidth=list[i].VisScreenWidth; o->dmPelsHeight=list[i].VisScreenHeight;
             o->dmDisplayFrequency=list[i].Frequency;

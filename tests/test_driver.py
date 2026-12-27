@@ -271,7 +271,7 @@ class Display(Image):
         assert n==len(expected)*220 and self.call(self.f[41],55,219,OUT)==0
         assert self.call(self.f[41],55,n,OUT)==n
         dm=OUT+index*220
-        assert self.get(dm+64)[0]>>16==0x0300  # DEVMODEW.dmDriverVersion
+        assert self.get(dm+64)[0]>>16==0x0400  # DEVMODEW.dmDriverVersion
         assert self.get(dm+172,2)==expected[index]
         pdev=self.call(self.f[0],dm,0,0,0,512,IN,512,IN+512,0,0,55)
         assert pdev and not (self.get(IN+512)[0]&0x4000)

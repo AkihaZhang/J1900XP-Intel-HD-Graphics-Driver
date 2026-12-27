@@ -1,28 +1,25 @@
 # J1900XP · Intel HD Graphics 核显驱动
 
-[0.3.0 实验预览](https://github.com/AkihaZhang/J1900XP-Intel-HD-Graphics-Driver/releases/tag/v0.3.0-alpha.1) · [HP t628 测试清单](docs/HP-t628.md) · [离线构建检查](https://github.com/AkihaZhang/J1900XP-Intel-HD-Graphics-Driver/actions/workflows/check.yml)
+[0.4.0 实验预览](https://github.com/AkihaZhang/J1900XP-Intel-HD-Graphics-Driver/releases/tag/v0.4.0-alpha.1) · [HP t628 测试清单](docs/HP-t628.md) · [离线构建检查](https://github.com/AkihaZhang/J1900XP-Intel-HD-Graphics-Driver/actions/workflows/check.yml)
 
 目标是让 J1900 在 Windows XP SP2/SP3 32 位下使用原生 DirectDraw 和 Direct3D 9 硬件加速运行游戏。当前可安装驱动仅启用单屏 GDI 显示。**DirectDraw 和 Direct3D 回调已进入显示 DLL，真实 GPU 后端尚未接通。** 已交叉编译并通过离线测试，未在真实 XP、J1900、实体显示器上验证。1080p 仅是测试数据中的一种分辨率。
 
 **建议从检测工具包开始。** 安装驱动前先检查设备 ID 和显卡 BIOS 模式。HP t628 是计划测试的机型，目前没有已验证的主板。未签名的内核驱动可能导致黑屏、蓝屏或无法启动。
 
-## 0.3.0 实验预览
+## 0.4.0 实验预览
 
 | 下载 | 内容 |
 |---|---|
-| [独立检测包](https://github.com/AkihaZhang/J1900XP-Intel-HD-Graphics-Driver/releases/download/v0.3.0-alpha.1/J1900XP-0.3.0-diagnostics.zip) | 5 个 XP 检测程序、DOS 固件查询和开发机预检脚本，可直接测试当前驱动 |
-| [开发包](https://github.com/AkihaZhang/J1900XP-Intel-HD-Graphics-Driver/releases/download/v0.3.0-alpha.1/J1900XP-0.3.0-XP-SP2-SP3-x86-dev.zip) | 完整源码、构建记录、检测包内容与单独存放的实验性 GDI 驱动 |
+| [独立检测包](https://github.com/AkihaZhang/J1900XP-Intel-HD-Graphics-Driver/releases/download/v0.4.0-alpha.1/J1900XP-0.4.0-diagnostics.zip) | 6 个 XP 检测程序、DOS 固件查询和开发机预检脚本，可直接测试当前驱动 |
+| [开发包](https://github.com/AkihaZhang/J1900XP-Intel-HD-Graphics-Driver/releases/download/v0.4.0-alpha.1/J1900XP-0.4.0-XP-SP2-SP3-x86-dev.zip) | 完整源码、构建记录、检测包内容与单独存放的实验性 GDI 驱动 |
 
-- [DirectDraw 回调](hal/README.md)新增离屏表面、锁定和解锁、普通与色键复制、异步忙状态以及有条件的 32 位缩放。
-- [D3D9 命令](dp2/README.md)支持部分顶点和索引缓冲操作、单纹理、目标切换、Alpha 比较、裁剪、D16 深度、颜色填充与过滤复制。仅在离线回放中验证。
-- [诊断工具](d3dtest/README.md)新增 `j19scene.exe` 和 `j19depth.exe`。前者请求索引纹理绘制，后者用六层矩形检查遮挡和写入，读回全部 4096 个 ARGB 像素。
+- [DirectDraw 回调](hal/README.md)支持 RGB565 和 32 位离屏表面的填充、普通及色键复制、点采样缩放。新增系统内存与受控显存之间的同步复制。
+- [D3D9 命令](dp2/README.md)支持部分顶点和索引缓冲操作、单纹理、目标切换、Alpha 比较、裁剪、D16 深度、颜色填充与过滤复制。新增受限的 `vs_2_0`、`ps_2_0` 字节码翻译、顶点声明、常量与纹理上传。仅在离线回放中验证。
+- [诊断工具](d3dtest/README.md)新增 `j19shader.exe`，用两次绘制检查顶点和像素程序与常量变化。`j19dd7.exe` 在硬件报告相应能力时检测 2 倍放大。
+- [离屏后端](hal/README.md)连接私有 DMA 内存、GGTT、双引擎命令环与回收流程。平台服务由测试提供，仍缺真实设备初始化和恢复。
 - [开发存档](docs/PROGRESS.md)记录阶段成果、证据和限制。所有加速操作均需真实设备验证。
 - [Ivy Bridge 魔改驱动线索与技术对照](docs/IVB-VLV.md)记录了原帖后续、两个 Intel 官方包的实测差别以及继续开发 Valleyview 原生实现的理由。
 - [XP 导入与转发检查](compat/README.md)使用 SP2、SP3 服务包的真实导出表建立基线，后续构建遇到未经检查的新依赖会失败。
-
-### main 分支后续进展
-
-新增受限的 [vs_2_0 与 ps_2_0 字节码翻译](dp2/README.md)、顶点与像素常量和 `j19shader.exe`。新工具检查位置与颜色变换。上述硬件指令在离线测试中通过，实际设备仍只提供 GDI 路径。0.3.0 工具包未含此工具。
 
 ## XP SP2 和 SP3
 
@@ -55,7 +52,7 @@
 
 ## 取得设备后
 
-**先采集，再决定是否加载驱动。** 参考[独立工具说明](docs/TOOLS.txt)。在 XP 正常启动且使用原有驱动时运行 `j19probe.exe`、`j19dd7.exe`、`j19d3d.exe`、`j19scene.exe` 和 `j19depth.exe`，记录实际视频接口。确有需要时，在 FreeDOS 实模式下运行 `J19VBE.COM`。如未找到匹配硬件、可用 VBE 线性模式或可恢复的测试环境，请不要强制安装。诊断程序不依赖本驱动。通用虚拟显卡无法验证真实 0F31 寄存器。
+**先采集，再决定是否加载驱动。** 参考[独立工具说明](docs/TOOLS.txt)。在 XP 正常启动且使用原有驱动时运行 `j19probe.exe`、`j19dd7.exe`、`j19d3d.exe`、`j19scene.exe`、`j19depth.exe` 和 `j19shader.exe`，记录实际视频接口。确有需要时，在 FreeDOS 实模式下运行 `J19VBE.COM`。如未找到匹配硬件、可用 VBE 线性模式或可恢复的测试环境，请不要强制安装。诊断程序不依赖本驱动。通用虚拟显卡无法验证真实 0F31 寄存器。
 
 本包中的驱动未签名，也未通过微软认证。仅用于可还原的离线测试机。先保留能启动的原系统整盘镜像、原驱动和恢复介质，确认有办法在黑屏时还原系统。只接一台显示器，首次测试期间避免待机、休眠和拔插。若以后准备真机测试，使用设备管理器的“更新驱动程序”及“从磁盘安装”，选取实验目录中的 `j19.inf`。选择前核对硬件 ID，不修改 INF 绕过匹配，不将实验文件覆盖到系统 VGA 驱动。安装后先确认设备状态、默认桌面与重启，再逐项切换实测可用的模式。异常时从 F8 安全模式回滚或卸载实验驱动，无法进入系统时还原镜像。回滚并非一定成功。
 
