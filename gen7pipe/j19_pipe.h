@@ -5,7 +5,7 @@
 #include "../gen7draw/j19_draw.h"
 #include "../ddraw/j19_dd.h"
 
-/* VLV, 1x, one B8G8R8A8 target, XYZ + diffuse, optional TEX1. No depth.
+/* VLV, 1x, one B8G8R8A8 target, XYZ or XYZRHW + diffuse, optional TEX1. No depth.
  * One private page, immutable until completion. Constants may be relative
  * to DYNAMIC_STATE_BASE or absolute according to INSTPM. Never guess. */
 enum j19_constant_mode { J19_CONSTANT_RELATIVE=1, J19_CONSTANT_ABSOLUTE=2 };

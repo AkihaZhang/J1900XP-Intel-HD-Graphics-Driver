@@ -81,8 +81,11 @@ class D3D(Hal):
         base,count=self.get(ptr+4464,2)
         assert count in (90,92)
         cmds=self.get(ptr+4096,count)
-        end=0x647 if count==92 else 0x62f
-        assert cmds[27]==base+0x201 and cmds[75:77]==(base+0x600,base+end)
+        stride=cmds[74]&0xfff
+        assert stride in ((24,28) if count==92 else (16,20))
+        screen=stride in (20,28)
+        assert cmds[25]==(0 if screen else 6) and cmds[27]==(1 if screen else base+0x201)
+        assert cmds[75:77]==(base+0x600,base+0x600+stride*3-1)
         assert cmds[32]==0x300 and cmds[66]==0x440
         assert self.get(job+20,2)==(0x18800000,base+4096)
         assert self.control(9,i)==1
@@ -264,7 +267,8 @@ class Driver3D(unittest.TestCase):
                      dict(vertex=0xfffffffe),dict(vertex=0x90000003),dict(size=0)]:
             assert d.draw(c,TRI,**args)[0]==PARAM,args
         assert d.draw(c,TRI,flags=2)[0]==UNSUPPORTED
-        assert d.draw(c,TRI,fvf=0x44)[0]==UNSUPPORTED
+        assert d.draw(c,TRI,fvf=0x44)[0]==PARAM  # XYZ stride with XYZRHW
+        assert d.draw(c,TRI,fvf=0x46)[0]==UNSUPPORTED
         assert d.draw(c,STATES+TRI,count=2)==(PARAM,4+len(STATES)+12)
         assert d.draw(c,STATES+op(255,1))==(UNPARSED,4+len(STATES))
         assert d.draw(c,STATES+TRI[:-1])==(PARAM,4+len(STATES)+12)

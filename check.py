@@ -31,14 +31,16 @@ for test, sources in {
     target=Path('build')/('test_'+test)
     run(*compiler,'-std=c11','-O2','-Wall','-Wextra','-Werror',*extra,*sources,'-o',target)
     fixtures=[f'build/{test}.fixture'] if test in ('pipe','engine') else []
-    if test=='engine': fixtures.append('build/texture.fixture')
+    if test=='engine':
+        engine_fixtures=fixtures+['build/texture.fixture','build/screen.fixture','build/screen_tex.fixture']
+        fixtures=engine_fixtures
     run(target,*fixtures)
 if os.environ.get("J19_GENXML"):
-    run(sys.executable,"tests/check_genxml.py",os.environ["J19_GENXML"],"build/engine.fixture","build/texture.fixture")
+    run(sys.executable,"tests/check_genxml.py",os.environ["J19_GENXML"],*engine_fixtures)
 for script in ['compat/check_xp.py','compat/test_chain.py','compat/test_kernel.py','preflight/test_preflight.py',
                'tests/test_driver.py','tests/test_blit.py','tests/test_tools.py','tests/test_hal.py',
                'tests/test_ddraw.py','tests/test_d3dhal.py','tests/test_buffers.py','tests/test_resident.py','tests/test_eu.py',
-               'tests/test_trace.py','tests/test_scene.py','vbecheck/test_vbe.py']:
+               'tests/test_screen.py','tests/test_trace.py','tests/test_scene.py','vbecheck/test_vbe.py']:
     run(sys.executable,script)
 inf=Path('build/j19.inf').read_text('ascii')
 assert 'Models,NTx86.5.1,NTx86.5.2' in inf

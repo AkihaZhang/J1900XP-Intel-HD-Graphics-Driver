@@ -73,7 +73,17 @@ static void build(void)
         batch.dw[243-i]^=1;
     }
 }
-static void textured(const char *path)
+static void screen_fixture(const char *path,j19_dp2_draw v,const j19_texture *t)
+{
+    v.triangle.fvf=t?J19_XYZRHW_DIFFUSE_TEX1:J19_XYZRHW_DIFFUSE;
+    for (U i=0;i<3;i++) v.triangle.v[i].rhw=0x3f000000u+(i<<23);
+    v.triangle.state.known &= ~J19_HAS_LIGHTING;
+    CHECK(j19_engine_render(&a,&rt,storage,status,2,16,2,&v,t,&batch,&draw));
+    CHECK(j19_engine_image(&a,storage,&batch,&draw,image,J19_DRAW_STORAGE));
+    FILE *f=fopen(path,"wb");
+    CHECK(f && fwrite(image,1,J19_DRAW_STORAGE,f)==J19_DRAW_STORAGE && !fclose(f));
+}
+static void textured(const char *path,const char *screen)
 {
     j19_texture t={0};
     FILE *f;
@@ -138,6 +148,7 @@ static void textured(const char *path)
     CHECK(f && fwrite(image,1,J19_DRAW_STORAGE,f)==J19_DRAW_STORAGE && !fclose(f));
     batch.pipe.count=UINT_MAX;
     CHECK(!j19_engine_image(&a,storage,&batch,&draw,image,J19_DRAW_STORAGE));
+    if (screen) screen_fixture(screen,v,&t);
     v.texture.alpha=2; t.alpha=0;
     CHECK(RUN_TEX() && batch.pipe.page[J19_TEXTURE/4]==0x23a40000);
     CHECK(!j19_gtt_unpin(&a,t.image.handle) && !RUN_TEX());
@@ -233,6 +244,7 @@ int main(int argc,char **argv)
         FILE *f=fopen(argv[1],"wb");
         CHECK(f && fwrite(image,1,J19_DRAW_STORAGE,f)==J19_DRAW_STORAGE && !fclose(f));
     }
-    if (argc==3) textured(argv[2]);
+    if (argc>=4) screen_fixture(argv[3],tri,NULL);
+    if (argc>=3) textured(argv[2],argc>=5?argv[4]:NULL);
     return 0;
 }

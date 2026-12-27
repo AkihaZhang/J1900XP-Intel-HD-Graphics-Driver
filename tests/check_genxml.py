@@ -97,7 +97,7 @@ def decode(tables, data, textured=False):
     return result
 
 
-def validate(tables,data,textured=False):
+def validate(tables,data,textured=False,screen=False):
     decoded = decode(tables,data,textured)
     def check(name, key, value, idx=0):
         if name not in decoded:
@@ -122,8 +122,15 @@ def validate(tables,data,textured=False):
     check('URB_VS','VS Number of URB Entries',64)
     check('URB_VS','VS URB Entry Allocation Size',1)
     check('PUSH_CONSTANT_ALLOC_VS','Constant Buffer Size',8)
-    check('CONSTANT_VS','Read Length',[6,0,0,0])
-    check('CONSTANT_VS','Buffer',[base+0x200,0,0,0])
+    check('CONSTANT_VS','Read Length',[0 if screen else 6,0,0,0])
+    check('CONSTANT_VS','Buffer',[0 if screen else base+0x200,0,0,0])
+    check('CLIP','Clip Enable',1)
+    check('CLIP','API Mode',1)
+    check('CLIP','Clip Mode',4 if screen else 0)
+    check('CLIP','Perspective Divide Disable',int(screen))
+    check('CLIP','Viewport XY Clip Test Enable',int(not screen))
+    check('CLIP','Viewport Z Clip Test Enable',int(not screen))
+    check('SF','Viewport Transform Enable',int(not screen))
     check('VS','Kernel Start Pointer',0x300)
     check('VS','Dispatch GRF Start Register For URB Data',1)
     check('PS','Kernel Start Pointer 0',0x440)
@@ -132,10 +139,16 @@ def validate(tables,data,textured=False):
     check('SBE','Vertex URB Entry Read Offset',1)
     check('WM','Barycentric Interpolation Mode',1)
     check('VERTEX_BUFFERS','Buffer Starting Address',base+0x600)
-    check('VERTEX_BUFFERS','End Address',base+(0x647 if textured else 0x62f))
-    check('VERTEX_BUFFERS','Buffer Pitch',24 if textured else 16)
-    check('VERTEX_ELEMENTS','Source Element Offset',[0,12,16] if textured else [0,12])
-    check('VERTEX_ELEMENTS','Source Element Format',[64,199,133] if textured else [64,199])
+    pos=16 if screen else 12
+    stride=pos+4+8*textured
+    check('VERTEX_BUFFERS','End Address',base+0x600+3*stride-1)
+    check('VERTEX_BUFFERS','Buffer Pitch',stride)
+    check('VERTEX_ELEMENTS','Source Element Offset',[0,pos]+[pos+4]*textured)
+    check('VERTEX_ELEMENTS','Source Element Format',[0 if screen else 64,199]+[133]*textured)
+    check('VERTEX_ELEMENTS','Component 0 Control',[1]*(2+textured))
+    check('VERTEX_ELEMENTS','Component 1 Control',[1]*(2+textured))
+    check('VERTEX_ELEMENTS','Component 2 Control',[1,1]+[2]*textured)
+    check('VERTEX_ELEMENTS','Component 3 Control',[1 if screen else 3,1]+[3]*textured)
     check('PS','Sampler Count',int(textured))
     check('PS','Binding Table Entry Count',1+textured)
     check('SBE','Number of SF Output Attributes',1+textured)
@@ -166,8 +179,8 @@ def validate(tables,data,textured=False):
     return sum(map(len,decoded.values()))-len(STATES)-3*textured
 
 if __name__=='__main__':
-    if not __debug__ or len(sys.argv) not in (3,4):
-        sys.exit("python tests/check_genxml.py /path/to/gen7.xml build/engine.fixture [build/texture.fixture]")
+    if not __debug__ or len(sys.argv) not in (3,4,6):
+        sys.exit("python tests/check_genxml.py gen7.xml engine.fixture [texture.fixture [screen.fixture screen_tex.fixture]]")
     tables=index_xml(sys.argv[1])
     data=Path(sys.argv[2]).read_bytes()
     count=validate(tables,data)
@@ -183,7 +196,7 @@ if __name__=='__main__':
         sys.exit(f"accepted altered packet at {byte}")
     print(f'PASS: Mesa Gen7 XML, {count} commands, {len(STATES)} indirect states and 6 negative controls')
 
-    if len(sys.argv)==4:
+    if len(sys.argv)>=4:
         tex=Path(sys.argv[3]).read_bytes()
         count=validate(tables,tex,True)
         for byte,bit in [(0x85,1),(0x704,32),(0x740+3*4,64),(0x741,64)]:
@@ -195,3 +208,17 @@ if __name__=='__main__':
                 continue
             sys.exit(f"accepted altered texture state at {byte}")
         print(f'PASS: Mesa Gen7 XML, {count} commands, {len(STATES)+3} indirect states and 4 texture controls')
+    for tex,path in enumerate(sys.argv[4:]):
+        data=Path(path).read_bytes()
+        count=validate(tables,data,bool(tex),True)
+        for header,offset,bit in [(0x78120002,9,2),(0x78120002,9,128),(0x78130005,4,2),
+                                  (0x78150005,4,1),(0x78080003,4,4),(0x78090003+tex*2,10,2)]:
+            bad=bytearray(data)
+            at=bad.index(header.to_bytes(4,'little'),4096)+offset
+            bad[at]^=bit
+            try:
+                validate(tables,bad,bool(tex),True)
+            except AssertionError:
+                continue
+            sys.exit(f"accepted altered screen state at {at}")
+        print(f'PASS: Mesa Gen7 XML, XYZRHW (TEX{tex}), {count} commands and 6 negative controls')

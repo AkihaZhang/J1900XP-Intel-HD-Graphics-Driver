@@ -79,12 +79,12 @@ static int valid_context(const j19_dp2_context *ctx)
         r->left < r->right && r->top < r->bottom &&
         r->right <= ctx->width && r->bottom <= ctx->height &&
         (!ctx->stream_stride || ctx->stream_stride == 16 || ctx->stream_stride == 20 ||
-         ctx->stream_stride == 24);
+         ctx->stream_stride == 24 || ctx->stream_stride == 28);
 }
 
 static U layout(U stride)
 {
-    return stride == 16 ? J19_XYZ_DIFFUSE :
+    return stride == 28 ? J19_XYZRHW_DIFFUSE_TEX1 : stride == 16 ? J19_XYZ_DIFFUSE :
            stride == 24 ? J19_XYZ_DIFFUSE_TEX1 : J19_XYZRHW_DIFFUSE;
 }
 static int texture_change(j19_dp2_context *ctx, U stage, U key, U value)
@@ -323,8 +323,8 @@ static void unpack(sink *dst, const B *v, U stride, U pos, const U start[3],
         copy_bytes(&draw->transforms, &ctx->transforms, sizeof draw->transforms);
         copy_bytes(&draw->texture, &ctx->texture, sizeof draw->texture);
         for (i = 0; i < 3; ++i) {
-            draw->uv[i][0] = stride == 24 ? dword(v + start[i] + 16) : 0;
-            draw->uv[i][1] = stride == 24 ? dword(v + start[i] + 20) : 0;
+            draw->uv[i][0] = stride >= 24 ? dword(v + start[i] + (stride-8)) : 0;
+            draw->uv[i][1] = stride >= 24 ? dword(v + start[i] + (stride-4)) : 0;
         }
         draw->viewport = ctx->viewport;
         draw->edge_flags = edges;
@@ -342,8 +342,9 @@ static void unpack(sink *dst, const B *v, U stride, U pos, const U start[3],
         t->v[i].x = dword(p);
         t->v[i].y = dword(p + 4);
         t->v[i].z = dword(p + 8);
-        t->v[i].rhw = stride == 20 ? dword(p + 12) : 0;
-        t->v[i].argb = dword(p + (stride == 20 ? 16 : 12));
+        int screen=j19_screen_space(t->fvf);
+        t->v[i].rhw = screen ? dword(p + 12) : 0;
+        t->v[i].argb = dword(p + (screen ? 16 : 12));
     }
 }
 
@@ -554,8 +555,7 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
                     ctx->stream_handle=ctx->stream_offset=0;
                     ctx->shader_fvf = UINT_MAX;
                 } else {
-                    if (handle != J19_XYZ_DIFFUSE && handle != J19_XYZRHW_DIFFUSE &&
-                        handle != J19_XYZ_DIFFUSE_TEX1)
+                    if (!j19_fvf_stride(handle))
                         return J19_DP2_UNSUPPORTED;
                     if (handle != (layout(stride)))
                         return J19_DP2_STREAM;
@@ -639,7 +639,7 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
             if (indexed && !dst->events) return J19_DP2_UNSUPPORTED;
             if (count > (n - at) / (indexed?24:12)) return J19_DP2_TRUNCATED;
             if (ctx->stream_stride != stride ||
-                ((op==DRAW2 || op==DRAW_INDEXED2) && stride!=20)) return J19_DP2_STREAM;
+                ((op==DRAW2 || op==DRAW_INDEXED2) && stride!=20 && stride!=28)) return J19_DP2_STREAM;
             if (ctx->stream_handle) {
                 const j19_dp2_buffer *b=find_buffer(dst,ctx->stream_handle,J19_VERTEX_BUFFER);
                 if (!b) return J19_DP2_NO_BUFFER;
@@ -738,10 +738,8 @@ static int decode(j19_dp2_context *ctx, U events, const B *commands, U command_b
             dst.targets[i].height!=ctx->height) return J19_DP2_NO_TARGET;
         if (dst.targets[i].busy) return J19_DP2_BUFFER_BUSY;
     }
-    if (fvf == J19_XYZ_DIFFUSE) stride = 16;
-    else if (fvf == J19_XYZRHW_DIFFUSE) stride = 20;
-    else if (events && fvf == J19_XYZ_DIFFUSE_TEX1) stride = 24;
-    else return J19_DP2_UNSUPPORTED;
+    stride=j19_fvf_stride(fvf);
+    if (!stride || (!events && stride>=24)) return J19_DP2_UNSUPPORTED;
 
     /* Validate up front, replay only immutable snapshots. Both passes start
      * with exactly the caller's original state. No callbacks are allowed. */

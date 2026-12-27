@@ -28,6 +28,47 @@ static int encode(const j19_dp2_triangle *t, const j19_draw_region *r, U cap)
     return rc;
 }
 
+static void screens(const j19_dp2_triangle *src,j19_draw_region r)
+{
+    struct { U head; j19_screen_fragment out; U tail; } obj,save;
+    j19_dp2_draw v={0};
+    v.triangle=*src;
+    for (U i=0;i<3;i++) v.triangle.v[i].rhw=0x3f000000+(i<<23);
+    for (U tex=0;tex<2;tex++) {
+        U n=tex?84:60;
+        v.triangle.fvf=tex?J19_XYZRHW_DIFFUSE_TEX1:J19_XYZRHW_DIFFUSE;
+        memset(&obj,0x5a,sizeof obj);
+        save=obj;
+        r.byte_offset=0;
+        for (U i=0;i<sizeof obj.out;i++) {
+            CHECK(j19_draw_screen(&v,&r,&obj.out,i)==J19_DRAW_CAPACITY);
+            CHECK(!memcmp(&obj,&save,sizeof obj));
+        }
+        for (U i=0;i<=4096;i++) {
+            r.byte_offset=i;
+            obj=save;
+            int ok=!(i%16) && i+n<=4096;
+            CHECK(j19_draw_screen(&v,&r,&obj.out,sizeof obj.out)==(ok?0:J19_DRAW_RANGE));
+            if (!ok) CHECK(!memcmp(&obj,&save,sizeof obj));
+            else {
+                CHECK(obj.head==save.head && obj.tail==save.tail);
+                CHECK(obj.out.dw[2]==r.gpu_base+i && obj.out.dw[3]==r.gpu_base+i+n-1);
+                CHECK(obj.out.dw[6]==0x02000000 && obj.out.dw[7]==0x11110000);
+                if (!tex) CHECK(!obj.out.dw[17] && !obj.out.dw[18]);
+                for (U j=n;j<J19_RHW_BYTES;j++) CHECK(!obj.out.vertices[j]);
+            }
+            attempts++;
+        }
+        r.byte_offset=0;
+        for (U i=0;i<3;i++) {
+            j19_dp2_draw bad=v;
+            bad.triangle.v[i].rhw=0;
+            CHECK(j19_draw_screen(&bad,&r,&obj.out,sizeof obj.out)==J19_DRAW_VERTEX);
+            CHECK(!memcmp(&obj,&save,sizeof obj));
+        }
+    }
+}
+
 int main(void)
 {
     static const B commands[] = {
@@ -110,6 +151,7 @@ int main(void)
     CHECK(!encode(&bad, &r, cap));
     CHECK(guarded.f.dw[3] == 0x7fffffffu);
     CHECK(!memcmp(guarded.f.vertices, expected_vertices, sizeof expected_vertices));
-    printf("Gen7 DRAW PASS (%u guarded encodes, DP2 -> 17 DWORDs + 48 bytes)\n",attempts);
+    screens(&t,region);
+    printf("Gen7 DRAW PASS (%u guarded encodes, XYZ and XYZRHW)\n",attempts);
     return 0;
 }

@@ -41,7 +41,7 @@ static int run(const U *cmd,U n,U fvf,U capacity)
 }
 static void cases(U size,U stride,U mode,U type)
 {
-    U fvf=stride==16?0x42:stride==24?0x142:0x44;
+    U fvf=stride==16?0x42:stride==24?0x142:stride==28?0x144:0x44;
     U bind[]={OP(80,1),0,41,12,stride,OP(51,1),42,size};
     U draw[]={OP(mode?60:53,1),type,mode?0u-2*stride:0u-2,2,6,mode?2*size:2,2};
     /* Nontrivial order, repeats, odd winding and nonzero stream offset.
@@ -155,6 +155,8 @@ int main(void)
         cases(size,24,0,type);
         cases(size,20,0,type);
         cases(size,20,1,type);
+        cases(size,28,0,type);
+        cases(size,28,1,type);
     }
     signed_limits();
     destinations();

@@ -43,4 +43,13 @@ typedef struct {
 } j19_textured_fragment;
 int j19_draw_textured(const j19_dp2_draw *, const j19_draw_region *,
                       j19_textured_fragment *, j19_u32 capacity_bytes);
+/* Three screen-space float4 positions with packed diffuse and optional UV.
+ * Keep the old XYZ output types and sizes unchanged. */
+enum { J19_RHW_BYTES=3*28 };
+typedef struct {
+    j19_u32 dw[J19_TEX_WORDS];
+    unsigned char vertices[J19_RHW_BYTES];
+} j19_screen_fragment;
+int j19_draw_screen(const j19_dp2_draw *,const j19_draw_region *,
+                    j19_screen_fragment *,j19_u32 capacity_bytes);
 #endif

@@ -33,6 +33,7 @@ static int within_region(const j19_draw_region *r,U size)
 #define HEADER(op,sub,words) (0x78000000u | ((op)<<24) | ((sub)<<16) | ((words)-2u))
 #define VALID (1u<<25)
 #define R32G32B32_FLOAT 64u
+#define R32G32B32A32_FLOAT 0u
 #define R8G8B8A8_UNORM 199u
 #define STORE_SRC 1u
 #define STORE_1_FP 3u
@@ -40,17 +41,30 @@ static int within_region(const j19_draw_region *r,U size)
 #define VLV_MOCS_L3 1u
 #define TRILIST 4u
 
-static int encode(const j19_dp2_triangle *triangle, const U (*uv)[2],
+static int valid_screen(const j19_dp2_vertex *v)
+{
+    /* PRM 2b p.30 and 7 pp.406-407: ACCEPT_ALL has no clip safety net.
+     * Our [-4096,4096] subset also limits each object's extent to 8K.
+     * Accept normalized Z and a bounded positive RHW (2^-16 to 2^16).
+     * Unsigned IEEE magnitudes deliberately reject NaNs and infinities. */
+    return (v->x&0x7fffffffu)<=0x45800000u && (v->y&0x7fffffffu)<=0x45800000u &&
+        (v->z<=0x3f800000u || v->z==0x80000000u) &&
+        v->rhw>=0x37800000u && v->rhw<=0x47800000u;
+}
+
+static int encode(const j19_dp2_triangle *triangle, const U (*uv)[2],U screen,
                   const j19_draw_region *region, U *dw, B *vertices)
 {
-    U i, start, stride = uv ? J19_TEX_STRIDE : J19_DRAW_STRIDE;
+    U i, start, stride = (uv ? J19_TEX_STRIDE : J19_DRAW_STRIDE)+4*screen;
+    U fvf=screen?J19_XYZRHW_DIFFUSE:J19_XYZ_DIFFUSE;
     if (!within_region(region, 3 * stride)) return J19_DRAW_RANGE;
-    if (triangle->fvf != (uv ? J19_XYZ_DIFFUSE_TEX1 : J19_XYZ_DIFFUSE))
+    if (triangle->fvf != (fvf|(uv?0x100u:0u)))
         return J19_DRAW_FORMAT;
     for (i = 0; i < 3; ++i) {
         const j19_dp2_vertex *v = &triangle->v[i];
         if ((uv && (!finite_xyz(uv[i][0]) || !finite_xyz(uv[i][1]))) ||
-            v->rhw || !finite_xyz(v->x) || !finite_xyz(v->y) || !finite_xyz(v->z))
+            (screen?!valid_screen(v):v->rhw || !finite_xyz(v->x) ||
+                !finite_xyz(v->y) || !finite_xyz(v->z)))
             return J19_DRAW_VERTEX;
     }
 
@@ -62,6 +76,7 @@ static int encode(const j19_dp2_triangle *triangle, const U (*uv)[2],
         little32(p, v->x);
         little32(p + 4, v->y);
         little32(p + 8, v->z);
+        if (screen) { little32(p+12,v->rhw); p+=4; }
         /* D3DCOLOR 0xAARRGGBB -> literal R,G,B,A bytes for the VF. */
         p[12] = (B)(v->argb >> 16);
         p[13] = (B)(v->argb >> 8);
@@ -84,13 +99,13 @@ static int encode(const j19_dp2_triangle *triangle, const U (*uv)[2],
 
     /* 3DSTATE_VERTEX_ELEMENTS: two or three float4 inputs for a VS. */
     dw[5] = HEADER(0u, 9u, (uv ? 7u : 5u));
-    dw[6] = VALID | (R32G32B32_FLOAT << 16);
-    dw[7] = COMPONENTS(STORE_SRC, STORE_SRC, STORE_SRC, STORE_1_FP);
-    dw[8] = VALID | (R8G8B8A8_UNORM << 16) | 12u;
+    dw[6] = VALID | ((screen?R32G32B32A32_FLOAT:R32G32B32_FLOAT) << 16);
+    dw[7] = COMPONENTS(STORE_SRC, STORE_SRC, STORE_SRC, (screen?STORE_SRC:STORE_1_FP));
+    dw[8] = VALID | (R8G8B8A8_UNORM << 16) | (12u+4*screen);
     dw[9] = COMPONENTS(STORE_SRC, STORE_SRC, STORE_SRC, STORE_SRC);
 
     if (uv) {
-        dw[10] = VALID | (133u << 16) | 16u; /* R32G32_FLOAT at byte 16 */
+        dw[10] = VALID | (133u << 16) | (16u+4*screen); /* R32G32_FLOAT */
         dw[11] = COMPONENTS(STORE_SRC, STORE_SRC, 2u, STORE_1_FP);
         dw += 2;
     }
@@ -112,7 +127,7 @@ int j19_draw_encode(const j19_dp2_triangle *triangle,
 {
     if (!triangle || !region || !out) return J19_DRAW_ARGUMENT;
     if (capacity_bytes < sizeof(*out)) return J19_DRAW_CAPACITY;
-    return encode(triangle,0,region,out->dw,out->vertices);
+    return encode(triangle,0,0,region,out->dw,out->vertices);
 }
 
 int j19_draw_textured(const j19_dp2_draw *draw,const j19_draw_region *region,
@@ -120,5 +135,18 @@ int j19_draw_textured(const j19_dp2_draw *draw,const j19_draw_region *region,
 {
     if (!draw || !region || !out) return J19_DRAW_ARGUMENT;
     if (capacity_bytes < sizeof(*out)) return J19_DRAW_CAPACITY;
-    return encode(&draw->triangle,draw->uv,region,out->dw,out->vertices);
+    return encode(&draw->triangle,draw->uv,0,region,out->dw,out->vertices);
+}
+int j19_draw_screen(const j19_dp2_draw *draw,const j19_draw_region *region,
+                    j19_screen_fragment *out,U capacity_bytes)
+{
+    if (!draw || !region || !out) return J19_DRAW_ARGUMENT;
+    if (capacity_bytes<sizeof *out) return J19_DRAW_CAPACITY;
+    int tex=draw->triangle.fvf==J19_XYZRHW_DIFFUSE_TEX1;
+    int rc=encode(&draw->triangle,tex?draw->uv:0,1,region,out->dw,out->vertices);
+    if (!rc && !tex) {
+        for (U i=J19_DRAW_DWORDS;i<J19_TEX_WORDS;i++) out->dw[i]=0;
+        for (U i=60;i<J19_RHW_BYTES;i++) out->vertices[i]=0;
+    }
+    return rc;
 }

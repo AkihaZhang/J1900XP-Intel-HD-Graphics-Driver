@@ -8,17 +8,19 @@ import struct
 import math
 
 def run_vs(program, columns, vertices):
-    # Payload g0, then six constants, then a pair of interleaved float4s.
+    # Payload g0, optional six WVP constants, then paired float4s.
     g={0:(13,14,0,0,0,0,0,0)}
-    assert len(columns)==48 and len(vertices)==2
-    for i in range(6): g[i+1]=columns[8*i:8*i+8]
+    assert len(columns) in (0,48) and len(vertices)==2
+    n=len(columns)//8
+    for i in range(n): g[i+1]=columns[8*i:8*i+8]
     attrs=len(vertices[0])
     assert attrs==len(vertices[1]) and attrs in (2,3)
-    for i in range(attrs): g[7+i]=vertices[0][i]+vertices[1][i]
+    for i in range(attrs): g[1+n+i]=vertices[0][i]+vertices[1][i]
     for pc,(op,fmt,a,b) in enumerate(struct.iter_unpack('<4I',program)):
         dst=(fmt>>21)&127
         if op==0x06600131:
-            assert pc==16 and fmt==0x200f0fbc and a==0x006e0f04 and b==0x8a08c000
+            assert pc==(16 if n else 5) and fmt==0x200f0fbc and a==0x006e0f04 and b==0x8a08c000
+            if not n: assert g[122]==vertices[0][0]+vertices[1][0]
             assert g[120]==g[0] and g[121]==(0,)*8
             if attrs==3:
                 assert g[124]==vertices[0][2]+vertices[1][2]

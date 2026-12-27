@@ -11,6 +11,22 @@ typedef unsigned int j19_u32;
 #define J19_XYZ_DIFFUSE    0x042u
 #define J19_XYZRHW_DIFFUSE 0x044u
 #define J19_XYZ_DIFFUSE_TEX1 0x142u
+#define J19_XYZRHW_DIFFUSE_TEX1 0x144u
+
+static inline j19_u32 j19_fvf_stride(j19_u32 fvf)
+{
+    switch (fvf) {
+    case J19_XYZ_DIFFUSE: return 16;
+    case J19_XYZRHW_DIFFUSE: return 20;
+    case J19_XYZ_DIFFUSE_TEX1: return 24;
+    case J19_XYZRHW_DIFFUSE_TEX1: return 28;
+    default: return 0;
+    }
+}
+static inline int j19_screen_space(j19_u32 fvf)
+{
+    return fvf==J19_XYZRHW_DIFFUSE || fvf==J19_XYZRHW_DIFFUSE_TEX1;
+}
 
 #define J19_HAS_ZENABLE     1u
 #define J19_HAS_CULLMODE    2u
