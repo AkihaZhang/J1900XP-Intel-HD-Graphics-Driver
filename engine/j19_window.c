@@ -192,12 +192,12 @@ static int resolve(W *w,U gpu,U role,H *h,U *bytes)
     }
     return 0;
 }
-static int linear(W *w,U gpu,U pitch,U bpp,int src,j19_dd_surface *s)
+static int linear(W *w,U gpu,U pitch,U bpp,U extra,j19_dd_surface *s)
 {
     U bytes;
     if (!pitch || (pitch&63) || pitch>32767 ||
         (!resolve(w,gpu,J19_DMA_COLOR,&s->handle,&bytes) &&
-         !(src && resolve(w,gpu,J19_DMA_UPLOAD,&s->handle,&bytes)))) return 0;
+         !(extra && resolve(w,gpu,extra,&s->handle,&bytes)))) return 0;
     s->width=pitch/bpp; s->height=bytes/pitch; s->pitch=pitch;
     if (s->height>32767) s->height=32767;
     s->format=bpp==4?J19_BLT_LINEAR_XRGB8888:J19_BLT_LINEAR_RGB565;
@@ -211,11 +211,18 @@ static int copy_job(W *w,const j19_job *job)
     j19_dd_rect to={p[2]&65535,p[2]>>16,p[3]&65535,p[3]>>16},from;
     j19_job check;
     if ((n!=10 && n!=12 && n!=14) || to.right<=to.left || to.bottom<=to.top ||
-        !linear(w,p[4],p[1]&65535,bpp,0,&dst)) return 0;
+        !linear(w,p[4],p[1]&65535,bpp,n==12?J19_DMA_READBACK:0,&dst)) return 0;
     if (n!=10) {
-        if (!linear(w,p[7],p[6],bpp,1,&src)) return 0;
+        /* System transfers use a single temporary allocation, only on a
+         * plain copy. Never use it for fill, keys or transfer to another
+         * staging allocation, and never import a readback as a source. */
+        int download=w->pool->blocks[dst.handle.slot].role==J19_DMA_READBACK;
+        if (!linear(w,p[7],p[6],bpp,n==12 && !download?J19_DMA_UPLOAD:0,&src)) return 0;
         from.left=p[5]&65535; from.top=p[5]>>16;
         from.right=from.left+to.right-to.left; from.bottom=from.top+to.bottom-to.top;
+        if (download && (to.left || to.top || to.bottom!=dst.height)) return 0;
+        if (w->pool->blocks[src.handle.slot].role==J19_DMA_UPLOAD &&
+            (from.left || from.top || from.bottom!=src.height)) return 0;
     }
     if (!j19_engine_blt_op(w->pool->arena,n==10?J19_DD_FILL:n==12?J19_DD_COPY:J19_DD_KEY,
             &dst,&to,n==10?NULL:&src,n==10?NULL:&from,n==10?p[5]:n==12?0:p[8],

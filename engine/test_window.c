@@ -19,7 +19,7 @@ static j19_dd_surface dst,src,z;
 static j19_dp2_group group;
 static j19_batch batch;
 static j19_job jobs[3];
-static H scratch,done,storage;
+static H scratch,done,storage,up,down;
 static U idle,stopped,held,power,fail_barrier,corrupt,barriers,deny;
 static volatile U *receipts,*mapped;
 static const U head[]={0x2034/4,0x22034/4};
@@ -60,6 +60,7 @@ static void start(void)
     memset(&w,0,sizeof w);
     memset(mmio,0,sizeof mmio);
     memset(mem,0xcc,sizeof mem);
+    up.epoch=down.epoch=0;
     idle=power=held=1;
     stopped=corrupt=fail_barrier=barriers=deny=0;
     CHECK(!j19_gtt_init(&a,EPOCH,GPU,RANGE));
@@ -120,6 +121,8 @@ static void close_window(void)
     CHECK(!mmio[PTE0-1] && !mmio[PTE0+ENTRIES]);
     CHECK(j19_pool_free(&pool,src.handle,J19_DMA_COLOR));
     CHECK(j19_pool_free(&pool,dst.handle,J19_DMA_COLOR));
+    if (up.epoch) CHECK(j19_pool_free(&pool,up,J19_DMA_UPLOAD));
+    if (down.epoch) CHECK(j19_pool_free(&pool,down,J19_DMA_READBACK));
     CHECK(j19_pool_free(&pool,z.handle,J19_DMA_DEPTH));
     CHECK(j19_pool_free(&pool,storage,J19_DMA_BATCH));
     for (U i=0;i<2;i++) {
@@ -284,4 +287,28 @@ static void faults(void)
     close_window();
     puts("PASS: reject wrong mappings, altered batches, stale sources, lost ownership and unsafe stop");
 }
-int main(void) { work(); faults(); return 0; }
+static void transfers(void)
+{
+    for (U i=0;i<8;i++) {
+        attach();
+        up=alloc(J19_DMA_UPLOAD,6*64);
+        down=alloc(J19_DMA_READBACK,6*64);
+        j19_dd_rect r={0,0,8,6};
+        U op=i==0?J19_DD_FILL:i==1?J19_DD_KEY:J19_DD_COPY;
+        j19_job *j=jobs;
+        CHECK(j19_engine_blt_op(&a,op,&dst,&r,i?&src:NULL,i?&r:NULL,0,done,1,j));
+        if (i<=2 || i==5 || i==6) { j->ring[4]=gpu(down); j->ring[1]=(j->ring[1]&~65535u)|64; }
+        if (i==2 || i==7) j->ring[7]=gpu(up);
+        if (i==3) j->ring[7]=gpu(down);
+        if (i==4) j->ring[4]=gpu(up);
+        if (i==5) j->ring[2]=1;
+        const j19_job *list[]={j};
+        j19_post p;
+        CHECK(j19_flow_start(&q,list,1,0,&p)==J19_FLOW_OK);
+        CHECK(!!j19_window_post(&w,&p)==(i>=6));
+        CHECK((mmio[head[1]-1]!=4080)==(i>=6));
+        close_window();
+    }
+    puts("PASS: reject invalid temporary page roles and offsets, accept two copy directions");
+}
+int main(void) { work(); faults(); transfers(); return 0; }

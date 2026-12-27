@@ -33,6 +33,10 @@ typedef struct {
      * tightly packed private rows. No user aliases or borrowed runtime data.
      * The copy is consumed before returning to the next platform call. */
     const unsigned char *(*snapshot)(void *,const j19_system *,const j19_dp2_rect *);
+    /* Recheck the live destination, current process and writable range.
+     * Copy exactly the private packed rows synchronously, or fail. Neither
+     * service may retain the buffer or expose it to a user mapping. */
+    BOOL (*store)(void *,const j19_system *,const j19_dp2_rect *,const unsigned char *);
     /* A single bounded event wait. Never fabricate completion. */
     BOOL (*wait)(void *,unsigned engine,unsigned remaining_ms);
     /* Idempotent stop. Retain the leases and keep BAR access valid until

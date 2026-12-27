@@ -126,7 +126,7 @@ static void stress(void)
                 if (j==n) break;
             }
             U bytes=n*P-4*(random_u()%W);
-            U role=round&1?J19_DMA_COLOR:J19_DMA_UPLOAD;
+            U role=round%3==0?J19_DMA_READBACK:round&1?J19_DMA_COLOR:J19_DMA_UPLOAD;
             H h={9,10,11};
             int ok=j19_pool_new(&pool,role,bytes,&h);
             if (first+n>N) {
@@ -140,7 +140,7 @@ static void stress(void)
                 for (U j=0;j<n;j++) bitmap[first+j]=i+1;
                 j19_gtt_entry entry;
                 CHECK(!j19_gtt_plan(&a,h,n-1,1,&entry,1));
-                CHECK(entry.pte==PT_SCRATCH+(first+n-1)*P+2*(role==J19_DMA_COLOR));
+                CHECK(entry.pte==PT_SCRATCH+(first+n-1)*P+2*(role!=J19_DMA_UPLOAD));
                 p[0]=p[bytes/4-1]=marker[i]=round+1;
                 width[i]=n; types[i]=role; sizes[i]=bytes; handles[i]=h;
                 ++allocs; ++count; reserved+=n;

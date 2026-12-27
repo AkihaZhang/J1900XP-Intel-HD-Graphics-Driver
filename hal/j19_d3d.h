@@ -11,13 +11,6 @@ typedef struct {
     j19_job job;
     unsigned target_slot;
 } j19_plan;
-/* Association only. The identity values are opaque, never dereference a
- * saved runtime pointer. The OS must validate and copy at upload time. */
-typedef struct {
-    DD_DIRECTDRAW_LOCAL *client;
-    unsigned id,owner,caps,width,height,pitch,alpha;
-    ULONG_PTR local,global,token;
-} j19_system;
 typedef struct j19_render {
     /* Resolve a token to a trusted immutable copy. Never use it as an address.
      * All returned copies must stay stable until the callback returns. */
@@ -28,11 +21,6 @@ typedef struct j19_render {
     /* Allocate read-only, distinct, bound and pinned state pages. */
     BOOL (*acquire)(j19_device *,j19_gtt_handle *);
     BOOL (*release)(j19_device *,j19_gtt_handle);
-    /* On success, fill the private read-only staging allocation before
-     * PTE installation. Return a live handle even on a post-allocation
-     * failure so a stop can recover it. Zero handle means no allocation. */
-    HRESULT (*upload)(j19_device *,const j19_system *,const j19_dp2_rect *,j19_dd_surface *);
-    BOOL (*release_upload)(j19_device *,j19_gtt_handle);
     /* Materialize every batch before the first tail write. Never post here. */
     HRESULT (*prepare)(j19_device *,const j19_plan *,unsigned);
     unsigned mode, urb_kb, count, pages, uploads;

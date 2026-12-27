@@ -26,3 +26,13 @@
 5. 上传并回读所有 RCS 批次后才发布第一笔作业。BCS 命令在提交前按受控分配重新编码对照。完成时核对 HEAD、序号和设备代次。等待受剩余时限约束，故障保留资源，确认 DMA 停机并回收映射后才能释放。
 
 [独立 x86 测试](../tests/test_owner.py)使用[模拟平台](../tests/owner.c)，以新的 PE 映像运行每个实例。测试从模拟 GGTT 找到实际的批次、命令和完成写入地址，注入模拟回执和 HEAD。D16 场景的像素与深度由 CPU 参考模型检查。安装包不包含模拟平台、回执生成或 CPU 参考模型。
+
+## 系统内存读回
+
+[j19_exchange.c](j19_exchange.c) 对 [DdBlt](https://learn.microsoft.com/en-us/windows/win32/api/ddrawint/nc-ddrawint-pdd_surfcb_blt) 增加一条有条件的路径。只处理一端为本设备管理的离屏表面、另一端为系统内存表面的同步 SRCCOPY。需要显式 WAIT、相同格式和尺寸，支持 RGB565 与两种 32 位 RGB 格式。暂不接受缩放、色键和异步系统内存复制，未宣告通用系统内存加速。
+
+- 上传使用只读暂存页。读回使用独立的可写页，只能作为 BCS 普通复制目标，不能被渲染器或其他复制任务当作源。
+- 收到匹配的完成记录后，驱动检查页表、引擎空闲和内存可见性，只把实际像素交给平台的同步写回接口。平台必须复核对象、进程及可写区间。出现超时或丢失所有权时，保留 DMA 分配直至停机，不保存应用目标指针。
+- [联调测试](../tests/test_exchange.py) 从模拟 TAIL 写入取得两条环的实际命令，解析 GGTT，重建复制和单个索引绘制场景。图像经上述回读路径送回 x86 测试程序。测试用 CPU 模型仅存在于测试目录。
+
+[GetRenderTargetData](https://learn.microsoft.com/en-us/windows/win32/api/d3d9/nf-d3d9-idirect3ddevice9-getrendertargetdata) 在此回放中由模拟运行库转换为同步复制。XP 运行库是否按这一路径请求回读、应用映射及真实 DMA 读写均未验证。

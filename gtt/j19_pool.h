@@ -7,7 +7,7 @@
  * nor its ownership can be derived from a PCI BAR or a user request.
  * No user aliases. Runtime locks must use separate staging storage. */
 enum { J19_DMA_SCRATCH=1, J19_DMA_RING, J19_DMA_HWSP, J19_DMA_RECEIPTS,
-       J19_DMA_BATCH, J19_DMA_COLOR, J19_DMA_DEPTH, J19_DMA_UPLOAD };
+       J19_DMA_BATCH, J19_DMA_COLOR, J19_DMA_DEPTH, J19_DMA_UPLOAD, J19_DMA_READBACK };
 enum { J19_MAP_UC=1, J19_MAP_EXCLUSIVE=2, J19_MAP_BELOW4G=4,
        J19_MAP_NO_USER_ALIAS=8, J19_MAP_REQUIRED=15 };
 enum { J19_POOL_OPEN=1, J19_POOL_CLOSED=2 };

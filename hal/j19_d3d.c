@@ -54,7 +54,7 @@ BOOL j19_d3d_retire(j19_device *d)
     while (r->uploads) {
         j19_gtt_handle h=r->sources[r->uploads-1];
         if ((d->table->state!=J19_PT_CLOSED && j19_pt_remove(d->table,h)) ||
-            !r->release_upload(d,h)) {
+            !d->exchange.release(d,h,FALSE)) {
             d->lost=TRUE;
             return FALSE;
         }
@@ -118,7 +118,7 @@ static HRESULT system_ex(DD_DIRECTDRAW_LOCAL *client,DD_SURFACE_LOCAL *l,unsigne
     j19_device *d=adapter;
     DD_SURFACE_GLOBAL *g=l->lpGbl;
     unsigned pid=d->ops->process(d),caps=l->ddsCaps.dwCaps;
-    if (!d->render->upload || !d->render->release_upload) return DDERR_UNSUPPORTED;
+    if (!d->exchange.upload || !d->exchange.release) return DDERR_UNSUPPORTED;
     if (!g || !pid) return DDERR_INVALIDOBJECT;
     j19_system *old=find_system(client,id),*free_slot=NULL;
     if (old && (old->owner!=pid || old->local!=(ULONG_PTR)l || old->global!=(ULONG_PTR)g))
@@ -131,29 +131,21 @@ static HRESULT system_ex(DD_DIRECTDRAW_LOCAL *client,DD_SURFACE_LOCAL *l,unsigne
         return DD_OK;
     }
     if (d->lost) return DDERR_SURFACELOST;
-    if ((caps!=(DDSCAPS_SYSTEMMEMORY|DDSCAPS_TEXTURE) &&
-         caps!=(DDSCAPS_SYSTEMMEMORY|DDSCAPS_OFFSCREENPLAIN)) ||
-        l->lpSurfMore->dwMipMapCount>1 || l->lpSurfMore->capsEx[0] ||
-        l->lpSurfMore->capsEx[1] || l->lpSurfMore->capsEx[2]) return DDERR_UNSUPPORTED;
-    unsigned alpha=!!(g->ddpfSurface.dwFlags&DDPF_ALPHAPIXELS);
-    if (!j19_native_format(d,&g->ddpfSurface,alpha)) return DDERR_INVALIDPIXELFORMAT;
-    unsigned width=g->wWidth,height=g->wHeight,pitch=(unsigned)g->lPitch;
-    if (!width || !height || width>8176 || height>16384 || pitch<4*width ||
-        pitch>65536 || (pitch&3) || g->fpVidMem<65536 ||
-        g->fpVidMem>0x80000000u-((height-1)*pitch+width*4)) return DDERR_INVALIDPARAMS;
+    j19_system info;
+    HRESULT hr=j19_system_info(d,l,client,id,&info);
+    if (hr!=DD_OK) return hr;
     for (unsigned i=0;i<J19_SURFACES;i++) {
         const j19_surface *v=d->surfaces+i;
         j19_system *s=d->render->system+i;
-        if ((v->client==client && v->runtime_id==id) || v->local==l || v->global==g ||
+        if ((v->client==client && v->runtime_id==id) ||
             (s!=old && s->client==client && (s->local==(ULONG_PTR)l || s->global==(ULONG_PTR)g)))
             return DDERR_INVALIDOBJECT;
         if (!s->id && !free_slot) free_slot=s;
     }
-    if (old) return old->token==g->fpVidMem && old->caps==caps && old->alpha==alpha &&
-        old->width==width && old->height==height && old->pitch==pitch?DD_OK:DDERR_INVALIDOBJECT;
+    if (old) return old->token==g->fpVidMem && old->caps==caps && old->alpha==info.alpha &&
+        old->width==info.width && old->height==info.height && old->pitch==info.pitch?DD_OK:DDERR_INVALIDOBJECT;
     if (!free_slot) return DDERR_OUTOFMEMORY;
-    *free_slot=(j19_system){client,id,pid,caps,width,height,pitch,alpha,
-                            (ULONG_PTR)l,(ULONG_PTR)g,g->fpVidMem};
+    *free_slot=info;
     return DD_OK;
 }
 
@@ -400,7 +392,7 @@ static HRESULT stage_upload(j19_context *c,unsigned i,j19_surface *dst,const j19
         height!=b->to.bottom-b->to.top || b->filter) return DDERR_INVALIDPARAMS;
     if (pitch*height>d->budget || r->uploads>=J19_EVENTS) return DDERR_OUTOFVIDEOMEMORY;
     j19_dd_surface image={{0},width,height,pitch,J19_BLT_LINEAR_XRGB8888};
-    HRESULT hr=r->upload(d,src,&b->from,&image);
+    HRESULT hr=d->exchange.upload(d,src,&b->from,&image);
     if (image.handle.epoch) r->sources[r->uploads++]=image.handle;
     if (hr!=DD_OK || !image.handle.epoch) {
         if (hr==DDERR_SURFACELOST || image.handle.epoch || hr==DD_OK) {

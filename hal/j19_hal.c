@@ -98,6 +98,7 @@ HRESULT j19_dispatch(j19_device *d,j19_surface *dst,j19_surface *src,
         if (!j19_pt_bound(d->table,d->render->state[i])) goto missing;
     if (d->render) for (unsigned i=0;i<d->render->uploads;i++)
         if (!j19_pt_bound(d->table,d->render->sources[i])) goto missing;
+    if (d->exchange.pending.epoch && !j19_pt_bound(d->table,d->exchange.pending)) goto missing;
     int rc=j19_flow_start(&d->flow,jobs,n,d->ops->milliseconds(d),&post);
     if (rc==J19_FLOW_WAIT) return DDERR_WASSTILLDRAWING;
     if (rc!=J19_FLOW_OK) return DDERR_INVALIDPARAMS;
@@ -467,6 +468,9 @@ static DWORD APIENTRY blt(DD_BLTDATA *p)
     HRESULT hr;
     if (!p) return 0;
     d=active(p->lpDD);
+    if (d && p->lpDDDestSurface && p->lpDDSrcSurface &&
+        ((p->lpDDDestSurface->ddsCaps.dwCaps|p->lpDDSrcSurface->ddsCaps.dwCaps)&DDSCAPS_SYSTEMMEMORY))
+        return HANDLED(p,j19_system_blt(d,p));
     dst=j19_lookup(d,p->lpDD,p->lpDDDestSurface);
     if (!dst) return HANDLED(p,DDERR_SURFACELOST);
     if (dst->buffer_kind) return HANDLED(p,DDERR_INVALIDOBJECT);
@@ -615,7 +619,7 @@ BOOL j19_shutdown(DHPDEV p)
         }
     }
     if (d->lost && d->table->state!=J19_PT_CLOSED && j19_pt_drain(d->table)) return FALSE;
-    if (!j19_d3d_retire(d)) return FALSE;
+    if (!j19_d3d_retire(d) || !j19_system_retire(d)) return FALSE;
     d->writing=d->reading=NULL;
     for (i=0;i<J19_SURFACES;i++) {
         j19_surface *s=d->surfaces+i;

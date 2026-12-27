@@ -137,9 +137,43 @@ static BOOL release_page(D *d,H h)
 {
     return j19_pool_free(owner(d)->pool,h,J19_DMA_BATCH);
 }
-static BOOL release_upload(D *d,H h)
+static BOOL release_transfer(D *d,H h,BOOL down)
 {
-    return j19_pool_free(owner(d)->pool,h,J19_DMA_UPLOAD);
+    return j19_pool_free(owner(d)->pool,h,down?J19_DMA_READBACK:J19_DMA_UPLOAD);
+}
+static BOOL readback(D *d,U n,H *out)
+{
+    return j19_pool_new(owner(d)->pool,J19_DMA_READBACK,n,out);
+}
+static HRESULT deliver(D *d,const j19_system *s,const j19_dp2_rect *rect,const j19_dd_surface *src)
+{
+    O *o=owner(d);
+    H h=src->handle;
+    j19_aperture *m=&o->window.map;
+    U bytes=src->pitch*src->height;
+    if (d->lost || d->writing || d->flow.count || o->window.port.busy ||
+        o->window.state!=J19_W_ENGINES || j19_pt_verify(d->table,h) ||
+        !m->barrier(m->cookie,J19_ACQUIRE)) return DDERR_SURFACELOST;
+    volatile U *gpu=j19_pool_view(o->pool,h,J19_DMA_READBACK,0,bytes);
+    if (!gpu) return DDERR_SURFACELOST;
+    /* The temporary's disjoint shadow slice has no user alias. Pack only
+     * the requested rectangle. Last RGB565 pixel can end mid-DWORD. */
+    U at=o->pool->blocks[h.slot].offset,row=src->width*d->bpp;
+    Byte *out=o->host.stage+at;
+    for (U y=0;y<src->height;y++) {
+        Byte *line=out+y*row;
+        for (U x=0;x<row;x+=4) {
+            U v=gpu[(y*src->pitch+x)/4];
+            line[x]=(Byte)v; line[x+1]=(Byte)(v>>8);
+            if (x+2<row) { line[x+2]=(Byte)(v>>16); line[x+3]=(Byte)(v>>24); }
+        }
+    }
+    HRESULT hr=DDERR_SURFACELOST;
+    if (m->confirm(m->cookie,m->epoch,J19_GT_IDLE))
+        hr=s->owner==process(d) && o->host.store(o->host.cookie,s,rect,out)?
+           DD_OK:DDERR_INVALIDPARAMS;
+    j19_zero(out,row*src->height);
+    return hr;
 }
 static HRESULT upload(D *d,const j19_system *s,const j19_dp2_rect *rect,j19_dd_surface *dst)
 {
@@ -154,15 +188,20 @@ static HRESULT upload(D *d,const j19_system *s,const j19_dp2_rect *rect,j19_dd_s
     if (!out) return DDERR_SURFACELOST;
     const Byte *src=o->host.snapshot(o->host.cookie,s,rect);
     if (!src) {
-        if (!release_upload(d,dst->handle)) return DDERR_SURFACELOST;
+        if (!release_transfer(d,dst->handle,FALSE)) return DDERR_SURFACELOST;
         dst->handle=(H){0};
         return DDERR_INVALIDPARAMS;
     }
-    /* One aligned UC store per pixel. The packed snapshot need not be
-     * DWORD aligned, and never supplies the CPU destination pitch. */
-    for (U y=0;y<dst->height;y++)
-        for (U x=0;x<dst->width;x++,src+=4)
-            out[y*(dst->pitch/4)+x]=src[0]|(U)src[1]<<8|(U)src[2]<<16|(U)src[3]<<24;
+    /* One aligned UC store per DWORD, without reading source padding. */
+    U row=dst->width*d->bpp;
+    for (U y=0;y<dst->height;y++) {
+        const Byte *line=src+y*row;
+        for (U x=0;x<row;x+=4) {
+            U v=line[x]|(U)line[x+1]<<8;
+            if (x+2<row) v|=(U)line[x+2]<<16|(U)line[x+3]<<24;
+            out[(y*dst->pitch+x)/4]=v;
+        }
+    }
     if (!m->barrier(m->cookie,J19_RELEASE) ||
         !m->confirm(m->cookie,m->epoch,J19_GT_IDLE)) return DDERR_SURFACELOST;
     return DD_OK;
@@ -253,8 +292,10 @@ BOOL j19_owner_prepare(O *o,j19_pool *pool,const j19_aperture *m,H scratch,
         r->mode=c->constant_mode; r->urb_kb=c->urb_kb;
         r->acquire=acquire_page; r->release=release_page; r->prepare=prepare;
         r->buffer=buffer; r->capture=capture;
-        if (h->snapshot) { r->upload=upload; r->release_upload=release_upload; }
     }
+    d->exchange.release=release_transfer;
+    if (h->snapshot) d->exchange.upload=upload;
+    if (h->store) { d->exchange.readback=readback; d->exchange.deliver=deliver; }
     j19_layout layout;
     layout.epoch=m->epoch;
     for (U i=0;i<5;i++) {

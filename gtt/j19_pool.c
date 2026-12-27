@@ -28,14 +28,14 @@ static int allowed(U role,U bytes)
         return bytes==PAGE;
     case J19_DMA_BATCH: return bytes==3*PAGE;
     case J19_DMA_DEPTH: return !(bytes&MASK);
-    case J19_DMA_COLOR: case J19_DMA_UPLOAD: return !(bytes&3);
+    case J19_DMA_COLOR: case J19_DMA_UPLOAD: case J19_DMA_READBACK: return !(bytes&3);
     default: return 0;
     }
 }
 static U writable(U role)
 {
     return role==J19_DMA_HWSP || role==J19_DMA_RECEIPTS ||
-           role==J19_DMA_COLOR || role==J19_DMA_DEPTH;
+           role==J19_DMA_COLOR || role==J19_DMA_DEPTH || role==J19_DMA_READBACK;
 }
 static void clear(j19_pool *p,U at,U bytes)
 {

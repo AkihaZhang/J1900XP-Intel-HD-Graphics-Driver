@@ -59,7 +59,27 @@ typedef struct {
     BOOL (*quiesce)(j19_device *);
 } j19_backend;
 
+/* Association only. The identity values are opaque, never dereference a
+ * saved runtime pointer. The OS must validate and copy at upload time. */
+typedef struct {
+    DD_DIRECTDRAW_LOCAL *client;
+    unsigned id,owner,caps,width,height,pitch,alpha;
+    ULONG_PTR local,global,token;
+} j19_system;
+
+/* Optional, trusted system-memory operations. Allocate before installing
+ * any PTE. A nonzero output handle on failure requires owner recovery. */
+typedef struct {
+    HRESULT (*upload)(j19_device *,const j19_system *,const j19_dp2_rect *,j19_dd_surface *);
+    BOOL (*readback)(j19_device *,unsigned bytes,j19_gtt_handle *);
+    HRESULT (*deliver)(j19_device *,const j19_system *,const j19_dp2_rect *,const j19_dd_surface *);
+    BOOL (*release)(j19_device *,j19_gtt_handle,BOOL download);
+    j19_gtt_handle pending; /* serialized, synchronous DirectDraw transfer */
+    BOOL download;
+} j19_exchange;
+
 struct j19_device {
+    j19_exchange exchange;
     const j19_backend *ops;
     j19_gtt_arena *arena;
     j19_page_table *table;
@@ -82,6 +102,9 @@ static inline void j19_copy(void *dst,const void *src,unsigned n) {
     while (n--) *d++=*s++;
 }
 #define HANDLED(p,hr) ((p)->ddRVal=(hr),1u)
+HRESULT j19_system_info(j19_device *,DD_SURFACE_LOCAL *,DD_DIRECTDRAW_LOCAL *,unsigned,j19_system *);
+HRESULT j19_system_blt(j19_device *,const DD_BLTDATA *);
+BOOL j19_system_retire(j19_device *);
 BOOL j19_native_format(const j19_device *,const DDPIXELFORMAT *,unsigned);
 BOOL j19_shutdown(DHPDEV);
 j19_device *j19_from_pdev(DHPDEV);
