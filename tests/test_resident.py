@@ -26,16 +26,16 @@ class Residency(unittest.TestCase):
         # Receipts, two rings, two status pages. No surface yet.
         assert d.table()==(ACTIVE,5,5,5,1,0)
         c,_,_=d.create_pair()
-        # One 64x64 RT. The VB and IB do not add visible mappings.
-        assert d.table()==(ACTIVE,6,9,6,1,0)
+        # 64x64 RT plus one sampler cache line (five pages). The VB and IB do not add visible mappings.
+        assert d.table()==(ACTIVE,6,10,6,1,0)
         assert d.draw(c,STATES+BIND+DRAW,b'')==(0,0)
-        assert d.table()==(ACTIVE,7,12,7,0,1)
+        assert d.table()==(ACTIVE,7,13,7,0,1)
         assert not d.release(1) and not d.release(2)
-        assert d.table()==(ACTIVE,7,12,7,0,1)
+        assert d.table()==(ACTIVE,7,13,7,0,1)
         assert not d.step()
-        assert d.table()==(ACTIVE,6,15,8,1,1)
+        assert d.table()==(ACTIVE,6,16,8,1,1)
         assert not d.end_context(c) and not d.destroy(0)
-        assert d.table()==(ACTIVE,5,19,9,1,1)
+        assert d.table()==(ACTIVE,5,21,9,1,1)
         d.close()
     def test_no_tail_on_foreign_pte(self):
         for render in (False,True):
@@ -55,7 +55,7 @@ class Residency(unittest.TestCase):
             assert d.table()[:2]==(CLOSED,0) and d.table()[-1]==0
     def test_unpublished_allocation(self):
         d=Device()
-        d.fail_at(9)  # idle, 6 PTE/guard reads, lease check, first PTE store
+        d.fail_at(10)  # idle, 7 PTE/guard reads, lease check, first PTE store
         assert d.create(0)==LOST
         assert d.table()==(FROZEN,6,6,5,1,0)
         assert d.stats()==(1,0,0,0,1,1) # backing retained, no DD object
@@ -86,9 +86,9 @@ class Residency(unittest.TestCase):
     def test_failed_surface_revoke(self):
         d=Device()
         assert not d.create(0)
-        d.fail_at(9)
+        d.fail_at(10)
         assert d.destroy(0)==LOST and d.stats()[0]==1
-        assert d.table()==(FROZEN,6,10,6,1,0)
+        assert d.table()==(FROZEN,6,11,6,1,0)
         d.close()
         assert d.table()[:2]==(CLOSED,0)
 

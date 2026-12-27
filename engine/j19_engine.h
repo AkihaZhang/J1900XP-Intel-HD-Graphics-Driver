@@ -29,6 +29,10 @@ int j19_engine_group(const j19_gtt_arena *,const j19_dd_surface *,
                      unsigned mode,unsigned urb_kb,unsigned serial,
                      const j19_dp2_group *,const j19_texture *,const j19_dd_surface *depth,
                      j19_batch *,j19_job *);
+/* A private textured quad for a non-aliasing SRCCOPY. Destination and
+ * source carry native 32-bit pixels. Linear is limited to a full level. */
+int j19_engine_stretch(j19_dp2_group *,const j19_dd_surface *,const j19_dd_rect *,
+                       const j19_dd_surface *,const j19_dd_rect *,unsigned linear);
 /* Convert a validated clear to a private two-triangle depth pass. */
 int j19_engine_depth_clear(j19_dp2_group *);
 int j19_engine_blt(const j19_gtt_arena *,const j19_dd_surface *,const j19_dd_rect *,

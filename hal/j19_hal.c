@@ -144,11 +144,13 @@ HRESULT j19_ready(j19_device *d, j19_surface *s, BOOL wait)
 #define GPU3D (DDSCAPS_3DDEVICE|DDSCAPS_TEXTURE)
 _Static_assert(J19_SURFACES<=32,"slot mask");
 /* Called only on bounded dimensions and 64-byte-aligned pitches. */
-static unsigned footprint(unsigned pitch,unsigned height,unsigned caps)
+static unsigned footprint(j19_device *d,unsigned pitch,unsigned height,unsigned caps)
 {
     if (caps&DDSCAPS_ZBUFFER) return pitch*((height+31)&~31u);
-    if (caps&GPU3D) height=(height+1)&~1u;
-    return pitch*height+((caps&DDSCAPS_TEXTURE)?64:0);
+    /* A render-capable adapter can sample an ordinary DD source during
+     * stretch. Reserve the final even row and extra sampler cache line. */
+    if (j19_d3d_available(d)) return pitch*((height+1)&~1u)+64;
+    return pitch*height;
 }
 static BOOL valid_key(j19_device *d,const DDCOLORKEY *key)
 {
@@ -190,7 +192,7 @@ static HRESULT describe(j19_device *d, const DDSURFACEDESC *desc, unsigned *pitc
         return DDERR_INVALIDPARAMS;
     *pitch=(desc->dwWidth*d->bpp+63)&~63u;
     if ((desc->dwFlags&DDSD_PITCH) && desc->lPitch!=(LONG)*pitch) return DDERR_INVALIDPARAMS;
-    if (footprint(*pitch,desc->dwHeight,caps)>d->budget-d->used)
+    if (footprint(d,*pitch,desc->dwHeight,caps)>d->budget-d->used)
         return DDERR_OUTOFVIDEOMEMORY;
     return DD_OK;
 }
@@ -282,7 +284,7 @@ static DWORD allocate_object(DD_CREATESURFACEDATA *p,BOOL buffer)
             s->source_key=desc->ddckCKSrcBlt.dwColorSpaceLowValue;
             s->key_valid=1;
         }
-        s->bytes=footprint(pitch,desc->dwHeight,s->caps);
+        s->bytes=footprint(d,pitch,desc->dwHeight,s->caps);
     }
     if (!d->ops->allocate(d,s)) {
         j19_zero(s,sizeof *s);
@@ -443,7 +445,7 @@ static DWORD APIENTRY blt(DD_BLTDATA *p)
     j19_device *d;
     j19_surface *dst, *src=NULL;
     j19_dd_rect to, from;
-    unsigned color=0, flags,op=J19_DD_FILL;
+    unsigned color=0, flags,op=J19_DD_FILL,stretch=0;
     j19_job job;
     HRESULT hr;
     if (!p) return 0;
@@ -454,7 +456,9 @@ static DWORD APIENTRY blt(DD_BLTDATA *p)
     if (dst->caps&DDSCAPS_ZBUFFER) return HANDLED(p,DDERR_UNSUPPORTED);
     if (p->IsClipped || (p->dwFlags&DDBLT_WAIT && p->dwFlags&DDBLT_DONOTWAIT) ||
         p->bltFX.dwSize!=sizeof p->bltFX) return HANDLED(p,DDERR_UNSUPPORTED);
-    flags=p->dwFlags&~(DDBLT_WAIT|DDBLT_DONOTWAIT);
+    /* NT5 sends the individual subrects. IsClipped is always FALSE.
+     * DDROPS is reserved. ASYNC must fail promptly if the FIFO is busy. */
+    flags=p->dwFlags&~(DDBLT_WAIT|DDBLT_DONOTWAIT|DDBLT_ASYNC|DDBLT_DDROPS);
     if (!area(dst,&p->rDest,&to)) return HANDLED(p,DDERR_INVALIDRECT);
     if (flags==DDBLT_COLORFILL && !p->lpDDSrcSurface) {
         color=p->bltFX.dwFillColor;
@@ -478,13 +482,15 @@ static DWORD APIENTRY blt(DD_BLTDATA *p)
             op=J19_DD_KEY;
         }
         if (!area(src,&p->rSrc,&from)) return HANDLED(p,DDERR_INVALIDRECT);
-        if (from.right-from.left!=to.right-to.left || from.bottom-from.top!=to.bottom-to.top)
+        stretch=from.right-from.left!=to.right-to.left || from.bottom-from.top!=to.bottom-to.top;
+        if (stretch && (op!=J19_DD_COPY || src==dst || !j19_d3d_available(d)))
             return HANDLED(p,DDERR_UNSUPPORTED);
     } else return HANDLED(p,DDERR_UNSUPPORTED);
     if (dst->locked || (src && src->locked)) return HANDLED(p,DDERR_SURFACEBUSY);
-    hr=j19_ready(d,NULL,(p->dwFlags&DDBLT_WAIT)!=0);
+    hr=j19_ready(d,NULL,(p->dwFlags&(DDBLT_ASYNC|DDBLT_WAIT))==DDBLT_WAIT);
     if (hr!=DD_OK) return HANDLED(p,hr);
     if (d->submitted==UINT_MAX) return HANDLED(p,DDERR_OUTOFMEMORY);
+    if (stretch) return HANDLED(p,j19_d3d_stretch(d,dst,&to,src,&from));
     if (!j19_engine_blt_op(d->arena,op,&dst->image,&to,src?&src->image:NULL,src?&from:NULL,
                         color,d->status,d->submitted+1,&job)) return HANDLED(p,DDERR_INVALIDPARAMS);
     hr=d->ops->blt(d,dst,src,&job);

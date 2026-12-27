@@ -485,7 +485,7 @@ class Driver3D(unittest.TestCase):
         d.control(4,6)
         d.call(d.disable,d.pdev)
         assert d.end_context(c,0x200)==INVALID
-        assert d.summary()==(2,2,2) and d.stats()==(1,0,0,16384,1,0)
+        assert d.summary()==(2,2,2) and d.stats()==(1,0,0,16448,1,0)
         d.control(4)
         d.close()
         assert d.summary()==(2,0,0)

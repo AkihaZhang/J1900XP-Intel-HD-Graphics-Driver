@@ -118,6 +118,62 @@ static U edge(U n)
 {
     return n?j19_half(2*n-1):0xbf000000u;
 }
+/* Exact binary32 of n/d rounded to nearest, ties to even. Both inputs are
+ * <=4096, 0<=n<=d and d>0. No FP state or 64-bit runtime helper on XP. */
+static U coordinate(U n,U d)
+{
+    if (!n) return 0;
+    U exponent=127, fraction=0;
+    while (n<d) { n*=2; --exponent; }
+    n-=d;
+    for (U i=0;i<23;i++) {
+        n*=2; fraction*=2;
+        if (n>=d) { n-=d; ++fraction; }
+    }
+    return (exponent<<23)+fraction+(2*n>d || (2*n==d && (fraction&1)));
+}
+static int bounded(const j19_dd_surface *s,const j19_dd_rect *r)
+{
+    return s && r && s->format==J19_BLT_LINEAR_XRGB8888 &&
+           s->width<=4096 && s->height<=4096 && r->left<r->right &&
+           r->top<r->bottom && r->right<=s->width && r->bottom<=s->height;
+}
+int j19_engine_stretch(j19_dp2_group *group,const j19_dd_surface *dst,
+                       const j19_dd_rect *to,const j19_dd_surface *src,
+                       const j19_dd_rect *from,U linear)
+{
+    if (!group || !bounded(dst,to) || !bounded(src,from) ||
+        dst->handle.slot==src->handle.slot || linear>1 ||
+        to->right-to->left>16*(from->right-from->left) ||
+        to->bottom-to->top>16*(from->bottom-from->top)) return 0;
+    /* A linear sample near an interior edge could include a texel outside
+     * the source rectangle. Our clamp applies to the whole level. */
+    if (linear && (from->left || from->top || from->right!=src->width ||
+                   from->bottom!=src->height)) return 0;
+    j19_dp2_event *e=&group->first;
+    j19_dp2_draw *d=&e->data.draw;
+    unsigned char *bytes=(unsigned char *)e;
+    for (U i=0;i<sizeof *e;i++) bytes[i]=0;
+    e->kind=J19_DP2_DRAW;
+    group->triangles=2;
+    d->viewport=(j19_dp2_rect){to->left,to->top,to->right,to->bottom};
+    d->triangle.fvf=J19_XYZRHW_DIFFUSE_TEX1;
+    d->triangle.state=(j19_dp2_state){J19_HAS_ZENABLE|J19_HAS_CULLMODE,0,1,0};
+    /* Private stage selector. The source is supplied separately as a
+     * checked image. No fabricated runtime handle is ever looked up. */
+    d->texture=(j19_dp2_texture){1,4,2,0,2,2,0,3,3,1+linear,1+linear};
+    U s[2]={coordinate(from->left,src->width),coordinate(from->right,src->width)};
+    U t[2]={coordinate(from->top,src->height),coordinate(from->bottom,src->height)};
+    for (U i=0;i<6;i++) {
+        U right=i==1 || i>=4, bottom=i==2 || i==3 || i==5;
+        j19_dp2_vertex *v=i<3?d->triangle.v+i:group->more[0].v+(i-3);
+        U *uv=i<3?d->uv[i]:group->more[0].uv[i-3];
+        *v=(j19_dp2_vertex){edge(right?to->right:to->left),
+            edge(bottom?to->bottom:to->top),0,0x3f800000,0xffffffff};
+        uv[0]=s[right]; uv[1]=t[bottom];
+    }
+    return 1;
+}
 int j19_engine_depth_clear(j19_dp2_group *group)
 {
     /* Depth-only and combined clears use two screen triangles. This

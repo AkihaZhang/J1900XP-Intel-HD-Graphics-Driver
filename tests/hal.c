@@ -209,7 +209,7 @@ static HRESULT prepare_plan(j19_device *d,const j19_plan *plans,unsigned n)
     for (unsigned i=0,k=0;i<n;i++) {
         unsigned slot=plans[i].target_slot;
         if (slot>=J19_SURFACES || !(d->held&(1u<<slot)) ||
-            !(d->surfaces[slot].caps&DDSCAPS_3DDEVICE)) return DDERR_SURFACELOST;
+            !(d->surfaces[slot].caps&(DDSCAPS_3DDEVICE|DDSCAPS_OFFSCREENPLAIN))) return DDERR_SURFACELOST;
         if (plans[i].kind!=J19_DP2_DRAW) continue;
         if (!j19_engine_image(&arena,render.state[k++],&plans[i].batch,&plans[i].job,
                               upload[i],sizeof upload[i])) return DDERR_SURFACELOST;

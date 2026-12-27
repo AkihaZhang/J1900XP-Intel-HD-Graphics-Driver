@@ -314,9 +314,50 @@ static void stress(void)
     printf("PASS: 40000 BCS/RCS jobs, %u/%u wraps, split fences, stale reports and timeouts\n",
            wraps[1],wraps[0]);
 }
+static U host_ratio(U n,U d)
+{
+    float value=(float)n/(float)d;
+    U bits;
+    memcpy(&bits,&value,sizeof bits);
+    return bits;
+}
+static void coordinates(void)
+{
+    /* Independent host FP reference. RCS setup itself is integer-only. */
+    j19_dp2_group g;
+    j19_dd_surface src=rt,dst=rt;
+    dst.width=dst.height=4096;
+    src.handle=storage;
+    j19_dd_rect to={4080,0,4096,16};
+    U checks=0;
+    for (U d=1;d<=4096;d++) {
+        src.width=src.height=d;
+        for (U n=0;n<d;n+=d<128?1:31) {
+            j19_dd_rect from={n,0,n+1,d};
+            CHECK(j19_engine_stretch(&g,&dst,&to,&src,&from,0));
+            const j19_dp2_draw *v=&g.first.data.draw;
+            CHECK(g.triangles==2 && v->uv[0][0]==host_ratio(n,d) &&
+                  v->uv[1][0]==host_ratio(n+1,d) && !v->uv[0][1] &&
+                  v->uv[2][1]==0x3f800000 && g.more[0].uv[2][0]==v->uv[1][0]);
+            checks+=2;
+        }
+        j19_dd_rect full={0,0,d,d};
+        CHECK(j19_engine_stretch(&g,&dst,&to,&src,&full,1));
+        CHECK(g.first.data.draw.texture.min_filter==2);
+        if (d>1) {
+            full.left=1;
+            CHECK(!j19_engine_stretch(&g,&dst,&to,&src,&full,1));
+        }
+    }
+    CHECK(!j19_engine_stretch(&g,&dst,&to,&dst,&to,0));
+    CHECK(!j19_engine_stretch(&g,&dst,&to,&src,&to,2));
+    to.right++;
+    CHECK(!j19_engine_stretch(&g,&dst,&to,&src,&to,0));
+    printf("PASS: %u integer-encoded UV comparisons against host binary32\n",checks);
+}
 int main(int argc,char **argv)
 {
-    init(); build(); schedule(); stress();
+    init(); build(); schedule(); stress(); coordinates();
     if (argc>=2) {
         FILE *f=fopen(argv[1],"wb");
         CHECK(f && fwrite(image,1,J19_DRAW_STORAGE,f)==J19_DRAW_STORAGE && !fclose(f));

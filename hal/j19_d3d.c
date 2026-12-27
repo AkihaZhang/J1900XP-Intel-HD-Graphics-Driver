@@ -252,16 +252,75 @@ static HRESULT render_ready(j19_context *c)
     return j19_ready(adapter,NULL,FALSE);
 }
 
+/* Both the D3D callback and DD stretch path stage the same private RCS
+ * allocation. On failure the caller owns rollback of the whole request. */
+static HRESULT render_job(j19_device *d,unsigned i,j19_surface *target,
+                          j19_surface *source,j19_surface *z)
+{
+    j19_render *r=d->render;
+    j19_gtt_handle *h=r->state+r->pages;
+    j19_plan *plan=r->plan+i;
+    j19_texture tex;
+    if (source) {
+        tex.image=source->image;
+        tex.alpha=source->alpha;
+        d->held|=1u<<(unsigned)(source-d->surfaces);
+    }
+    if (z) d->held|=1u<<(unsigned)(z-d->surfaces);
+    if (!r->acquire(d,h)) return DDERR_OUTOFVIDEOMEMORY;
+    ++r->pages;
+    if (j19_pt_install(d->table,*h)) {
+        d->lost=TRUE;
+        return DDERR_SURFACELOST;
+    }
+    if (!j19_engine_group(d->arena,&target->image,*h,d->status,r->mode,r->urb_kb,
+                          d->submitted+i+1,r->groups+i,source?&tex:NULL,z?&z->image:NULL,
+                          &plan->batch,&plan->job)) return DDERR_UNSUPPORTED;
+    return DD_OK;
+}
+
+static HRESULT finish(j19_device *d,unsigned n,HRESULT hr)
+{
+    j19_render *r=d->render;
+    if (hr==DD_OK) {
+        hr=r->prepare(d,r->plan,n);
+        if (hr==DD_OK) {
+            const j19_job *jobs[J19_EVENTS];
+            for (unsigned i=0;i<n;i++) jobs[i]=&r->plan[i].job;
+            r->count=n;
+            hr=j19_dispatch(d,d->surfaces+r->plan[0].target_slot,NULL,jobs,n);
+            if (hr==DD_OK || d->writing) return hr;
+        } else if (hr==DDERR_SURFACELOST) d->lost=TRUE;
+    }
+    /* Retain grants on an uncertain page-table installation. */
+    if (!d->lost && !j19_d3d_retire(d)) return DDERR_SURFACELOST;
+    return hr;
+}
+
+HRESULT j19_d3d_stretch(j19_device *d,j19_surface *dst,const j19_dd_rect *to,
+                        j19_surface *src,const j19_dd_rect *from)
+{
+    if (adapter!=d || !j19_d3d_available(d)) return DDERR_UNSUPPORTED;
+    j19_render *r=d->render;
+    if (d->writing || r->pages || r->count) return DDERR_WASSTILLDRAWING;
+    if (!j19_engine_stretch(r->groups,&dst->image,to,&src->image,from,0))
+        return DDERR_UNSUPPORTED;
+    r->plan[0].kind=J19_DP2_DRAW;
+    r->plan[0].target_slot=(unsigned)(dst-d->surfaces);
+    d->held=1u<<r->plan[0].target_slot;
+    return finish(d,1,render_job(d,0,dst,src,NULL));
+}
+
 static HRESULT stage(j19_context *c,unsigned n,unsigned *error)
 {
     j19_device *d=adapter;
     j19_render *r=d->render;
-    const j19_job *jobs[J19_EVENTS];
     HRESULT hr=DDERR_INVALIDPARAMS;
     if (!n) return DD_OK;
     if (n>UINT_MAX-d->submitted) return DDERR_OUTOFMEMORY;
     if (n>J19_EVENTS || r->pages || r->count) return DDERR_WASSTILLDRAWING;
     for (unsigned i=0;i<n;i++) {
+        hr=DDERR_INVALIDPARAMS;
         j19_dp2_group *group=r->groups+i;
         const j19_dp2_event *e=&group->first;
         j19_plan *plan=r->plan+i;
@@ -277,39 +336,22 @@ static HRESULT stage(j19_context *c,unsigned n,unsigned *error)
             if (!j19_engine_depth_clear(group)) { hr=DDERR_UNSUPPORTED; goto rollback; }
         }
         plan->kind=e->kind;
-        jobs[i]=&plan->job;
         if (e->kind==J19_DP2_DRAW) {
-            j19_gtt_handle *h=r->state+r->pages;
             const j19_dp2_draw *draw=&e->data.draw;
-            j19_texture tex;
             j19_surface *source=NULL,*z=NULL;
             if (draw->triangle.state.zenable) {
                 z=resolve_z(c,e->depth);
                 if (!z) { hr=DDERR_UNSUPPORTED; goto rollback; }
                 if (!same_size(target,z)) { hr=DDERR_INVALIDPARAMS; goto rollback; }
                 if (z->locked) { hr=DDERR_SURFACEBUSY; goto rollback; }
-                d->held|=1u<<(unsigned)(z-d->surfaces);
             }
             if (draw->texture.handle) {
                 source=resource(c,draw->texture.handle,DDSCAPS_TEXTURE);
                 if (!source || source==target) { hr=DDERR_INVALIDOBJECT; goto rollback; }
                 if (source->locked) { hr=DDERR_SURFACEBUSY; goto rollback; }
-                tex.image=source->image;
-                tex.alpha=source->alpha;
-                d->held|=1u<<(unsigned)(source-d->surfaces);
             }
-            if (!r->acquire(d,h)) { hr=DDERR_OUTOFVIDEOMEMORY; goto rollback; }
-            ++r->pages;
-            if (j19_pt_install(d->table,*h)) {
-                d->lost=TRUE;
-                return DDERR_SURFACELOST;
-            }
-            if (!j19_engine_group(d->arena,t,*h,d->status,r->mode,r->urb_kb,
-                                  d->submitted+i+1,group,source?&tex:NULL,z?&z->image:NULL,
-                                  &plan->batch,&plan->job)) {
-                hr=DDERR_UNSUPPORTED;
-                goto rollback;
-            }
+            hr=render_job(d,i,target,source,z);
+            if (hr!=DD_OK) goto rollback;
         } else if (e->kind==J19_DP2_CLEAR) {
             const j19_dp2_clear *v=&e->data.clear;
             j19_dd_rect a={v->rect.left,v->rect.top,v->rect.right,v->rect.bottom};
@@ -318,18 +360,9 @@ static HRESULT stage(j19_context *c,unsigned n,unsigned *error)
         } else goto rollback;
     }
     *error=0;
-    hr=r->prepare(d,r->plan,n);
-    if (hr!=DD_OK) {
-        if (hr==DDERR_SURFACELOST) d->lost=TRUE;
-        goto rollback;
-    }
-    r->count=n;
-    hr=j19_dispatch(d,d->surfaces+r->plan[0].target_slot,NULL,jobs,n);
-    if (hr!=DD_OK && !d->writing) goto rollback;
-    return hr;
+    return finish(d,n,DD_OK);
 rollback:
-    if (!j19_d3d_retire(d)) return DDERR_SURFACELOST;
-    return hr;
+    return finish(d,n,hr);
 }
 
 /* Decode twice over immutable snapshots, then stage a whole submission.
