@@ -61,3 +61,16 @@ i686-w64-mingw32-clang -std=c11 -O2 -march=i686 -ffreestanding -fno-stack-protec
 llvm-nm --undefined-only j19_gtt.o
 lld-link /dll /subsystem:native,5.01 /machine:x86 /nodefaultlib /entry:gtt_test@0 /base:0x180000 /out:test_gtt.pe test_gtt.o j19_gtt.o
 ```
+
+## 页表安装、核对和撤销
+
+`j19_resident.c` 消费分配器的计划，按设备私有接口请求读写。调用者必须先证明设备空闲、显存页和整段 GPU 地址独占、写保护有效、缓存策略与页表一致，并且持有电源和设备访问权。仅有 PCI ID、BAR 长度或空白页表项都不满足要求。当前只有 [模拟设备](../tests/model_pt.h) 提供该接口，微型端口没有扩大映射或启用实际写入。
+
+- 平台必须提供一张固定的只读占位页，所有未用项和每段两端的保护页都要指向它。当前仅接受低于 4 GiB、物理连续、无 GFDT、位 2 清零的计划。确认实际芯片步进支持写保护后才可考虑使用。
+- 安装先逐项检查，记录可能受影响的完整范围并额外固定，再写入、发布、请求失效、读回和核对。普通撤销在确认设备空闲后恢复占位项并核对。覆盖意外条目、收编固件分配和主动尝试未知寄存器都不属于该接口。
+- 失败的写入也可能已生效。此时停止提交，保留内存直到独占条件恢复。清理先核对所有范围，遇到外来映射便停止。只有全部恢复并读回后才释放额外固定。占位页的基础固定由平台继续持有。
+- HAL 在提交前还核对收据、命令环、硬件状态、表面及批次的在用映射。VB 和 IB 经 CPU 快照进入批次，原始缓冲无需安装到 GGTT。
+
+地址和顺序参考 [Linux i915 Gen6/7 GGTT 映射窗口](https://github.com/torvalds/linux/blob/v6.6/drivers/gpu/drm/i915/gt/intel_ggtt.c#L879-L915)、[失效和回读](https://github.com/torvalds/linux/blob/v6.6/drivers/gpu/drm/i915/gt/intel_ggtt.c#L183-L190)、[寄存器定义](https://github.com/torvalds/linux/blob/v6.6/drivers/gpu/drm/i915/gt/intel_gt_regs.h#L1516-L1517)及上面的 Intel 手册。当前按 BAR0 偏移 0x200000 的 GTTADR 和 0x101008 的 GFX_FLSH_CNTL 编码。失效寄存器回读只用于确认写入顺序，渲染是否完成另查独立收据。
+
+`gtt/test_resident.c` 对安装、单项校验、整表校验、撤销和清理注入 178 次故障。另有 `tests/test_resident.py` 通过 x86 回调检查异常页表项、不可发布的对象和停机重试。

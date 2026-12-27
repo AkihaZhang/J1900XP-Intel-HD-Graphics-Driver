@@ -70,10 +70,11 @@ for src in ['dp2/j19_dp2.c','gen7/j19_blt.c','gen7draw/j19_draw.c',
     if src.startswith('ddraw/'):
         expected={'_j19_gtt_describe','_j19_blt_fill','_j19_blt_copy','_j19_blt_transfer','_j19_blt_key'}
     assert {line.split()[-1] for line in refs.splitlines()} == expected, refs
-    print(obj, 'offline module, checked references')
+    print(obj, 'checked references')
 
 hal_objects=[out/(n+'.o') for n in ('j19_gtt','j19_blt','j19_dd','j19_dp2','j19_draw','j19_target','j19_pipe')]
-for src in ['hal/abi.c','hal/j19_hal.c','hal/j19_d3d.c','engine/j19_engine.c','engine/j19_flow.c','engine/j19_port.c']:
+for src in ['hal/abi.c','hal/j19_hal.c','hal/j19_d3d.c','engine/j19_engine.c',
+            'engine/j19_flow.c','engine/j19_port.c','gtt/j19_resident.c']:
     obj=out/(Path(src).stem+'.o')
     run(cc,*kernel,'-c',src,'-o',obj)
     hal_objects.append(obj)

@@ -5,6 +5,7 @@
 #include "../ddraw/j19_dd.h"
 #include "../dp2/j19_dp2.h"
 #include "../engine/j19_flow.h"
+#include "../gtt/j19_resident.h"
 
 /* Serialized per-adapter owner. These objects are NEVER passed to clients.
  * All bindings come from a trusted backend. The GDI driver has none yet. */
@@ -17,7 +18,7 @@ typedef struct {
     j19_dd_surface image;
     unsigned offset, bytes;        /* process aperture offset, NOT a pointer */
     unsigned serial, owner, caps, alpha, locked, refs;
-    unsigned key_valid, source_key;
+    unsigned key_valid, source_key, backed;
     DD_DIRECTDRAW_GLOBAL *dd;
     DD_SURFACE_LOCAL *local;
     DD_SURFACE_GLOBAL *global;
@@ -37,6 +38,7 @@ typedef struct {
     /* Only read from the current OS process / private adapter state. */
     unsigned (*process)(j19_device *);
     /* Acquire a bound, pinned, zeroed allocation of at least bytes.
+     * Do not install PTEs. HAL manages the additional residency pin.
      * On failure roll back completely. On release invalidate CPU aliases. */
     BOOL (*allocate)(j19_device *,j19_surface *);
     void (*release)(j19_device *,j19_surface *);
@@ -58,6 +60,7 @@ typedef struct {
 struct j19_device {
     const j19_backend *ops;
     j19_gtt_arena *arena;
+    j19_page_table *table;
     struct j19_render *render;
     unsigned width, height, pitch, bpp, budget, used;
     j19_gtt_handle status;

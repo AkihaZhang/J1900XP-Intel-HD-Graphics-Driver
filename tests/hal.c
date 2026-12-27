@@ -3,6 +3,7 @@
 #include "../hal/j19_d3d.h"
 #include "../submit/j19_submit.h"
 #include "model_bus.h"
+#include "model_pt.h"
 enum { SLOT_BYTES=65536, RING=0x100000, STATUS=0x101000 };
 static j19_link link;
 static j19_device device;
@@ -13,6 +14,8 @@ static j19_port port;
 static j19_model bank;
 static unsigned upload[J19_EVENTS][J19_DRAW_STORAGE/4];
 static j19_gtt_arena arena;
+static j19_page_table table;
+static j19_pt_model translations;
 static j19_queue queue;
 static j19_fence fence;
 static unsigned pixels[J19_SURFACES][SLOT_BYTES/4];
@@ -125,7 +128,9 @@ static HRESULT blt(j19_device *d,j19_surface *dst,j19_surface *src,
 static unsigned milliseconds(j19_device *d) { (void)d; return now; }
 static BOOL post(j19_device *d,const j19_post *p)
 {
+    if (translations.dirty || translations.posted || translations.bad) return FALSE;
     if (!j19_port_post(&port,&d->flow,p)) return FALSE;
+    translations.idle=0;
     ++posts;
     return fault!=12 && !(fault==13 && d->flow.index);
 }
@@ -156,6 +161,7 @@ static BOOL sample(j19_device *d,unsigned engine,BOOL wait,j19_sample *s)
             if (data[j->length-3]!=(j->address|4)) return FALSE;
             bus_finish(&bank,ix,data[j->length-2],data[j->length-1]);
         }
+        translations.idle=1;
     }
     bank.torn=fault==14;
     return j19_port_sample(&port,&d->flow,engine,s);
@@ -164,6 +170,7 @@ static BOOL quiesce(j19_device *d)
 {
     if (fault==6) return FALSE;
     if (!render.count && d->writing && j19_submit_recover(&queue)) return FALSE;
+    translations.idle=1;
     return TRUE;
 }
 static const j19_backend ops={process,allocate,release,map,unmap,blt,milliseconds,post,sample,quiesce};
@@ -219,11 +226,13 @@ DWORD APIENTRY fixture(unsigned action,unsigned arg,unsigned *out)
     switch (action) {
     case 0: {
         j19_channel channels[2];
+        j19_gtt_handle scratch;
+        unsigned unused;
         if (live || maps || pages || d->enabled || (arg!=4 && arg!=2 && arg!=32) ||
             j19_gtt_init(&arena,++epoch,RING,0x200000) ||
             j19_gtt_reserve(&arena,RING,8192)) return 0;
         j19_zero(d,sizeof *d);
-        d->ops=&ops; d->arena=&arena;
+        d->ops=&ops; d->arena=&arena; d->table=&table;
         if (j19_gtt_alloc(&arena,4096,4096,&d->status) ||
             j19_gtt_bind(&arena,d->status,0x2000,1,1) ||
             j19_gtt_pin(&arena,d->status) ||
@@ -231,8 +240,16 @@ DWORD APIENTRY fixture(unsigned action,unsigned arg,unsigned *out)
         posts=0;
         j19_zero(&bank,sizeof bank);
         j19_zero(&port,sizeof port);
+        j19_zero(&table,sizeof table);
+        pt_init(&translations,epoch);
         if (!bus_setup(&bank,&arena,channels,&d->flow) ||
-            !j19_port_open(&port,&bus_ops,&bank,&arena,d->status,channels,&d->flow)) return 0;
+            !page_for_test(&arena,PT_SCRATCH>>12,0,&scratch,&unused) ||
+            j19_pt_open(&table,&arena,scratch,&pt_ops,&translations) ||
+            j19_pt_install(&table,d->status)) return 0;
+        for (unsigned i=0;i<2;i++)
+            if (j19_pt_install(&table,channels[i].ring) ||
+                j19_pt_install(&table,channels[i].hwsp)) return 0;
+        if (!j19_port_open(&port,&bus_ops,&bank,&arena,d->status,channels,&d->flow)) return 0;
         planned=0;
         j19_zero(lengths,sizeof lengths);
         if (arg==32) {
@@ -290,6 +307,21 @@ DWORD APIENTRY fixture(unsigned action,unsigned arg,unsigned *out)
         return 1;
     case 11: return j19_gtt_unpin(&arena,d->status)==J19_GTT_OK;
     case 12: return j19_gtt_pin(&arena,d->status)==J19_GTT_OK;
+    case 13:
+        out[0]=table.state; out[1]=table.count; out[2]=translations.stores;
+        out[3]=translations.flushes; out[4]=translations.steps; out[5]=translations.bad;
+        out[6]=translations.idle; out[7]=posts;
+        return 1;
+    case 14:
+        translations.fail=arg?translations.steps+arg:0;
+        return 1;
+    case 15: {
+        if (arg>=J19_SURFACES || !d->surfaces[arg].backed) return 0;
+        const j19_pt_span *s=table.span+d->surfaces[arg].image.handle.slot;
+        if (!s->pages) return 0;
+        translations.cpu[s->first-(PT_BASE>>12)]^=0x4000;
+        return 1;
+    }
     default: return 0;
     }
 }

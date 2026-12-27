@@ -7,7 +7,8 @@ j19_device *j19_from_pdev(DHPDEV p)
     j19_device *d = p ? ((j19_link *)p)->device : NULL;
     const j19_backend *b = d ? d->ops : NULL;
     j19_gtt_region status;
-    if (!b || !d->arena || !b->process || !b->allocate || !b->release ||
+    if (!b || !d->arena || !d->table || d->table->arena!=d->arena ||
+        !j19_pt_bound(d->table,d->status) || !b->process || !b->allocate || !b->release ||
         !b->map || !b->unmap || !b->blt || !b->milliseconds || !b->quiesce ||
         !b->post || !b->sample || d->flow.epoch!=d->arena->epoch ||
         j19_gtt_describe(d->arena,d->status,&status) || !status.writable ||
@@ -77,6 +78,16 @@ HRESULT j19_dispatch(j19_device *d,j19_surface *dst,j19_surface *src,
                      const j19_job *const *jobs,unsigned n)
 {
     j19_post post;
+    /* The table owner still holds an exclusive idle lease. Finish the
+     * complete readback before allowing the first irreversible TAIL. */
+    if (!dst || !j19_pt_bound(d->table,dst->image.handle) ||
+        (src && !j19_pt_bound(d->table,src->image.handle)) ||
+        !j19_pt_bound(d->table,d->status) || j19_pt_verify_all(d->table)) goto missing;
+    for (unsigned i=0;i<J19_SURFACES;i++)
+        if ((d->held&(1u<<i)) && !j19_pt_bound(d->table,d->surfaces[i].image.handle))
+            goto missing;
+    if (d->render) for (unsigned i=0;i<d->render->pages;i++)
+        if (!j19_pt_bound(d->table,d->render->state[i])) goto missing;
     int rc=j19_flow_start(&d->flow,jobs,n,d->ops->milliseconds(d),&post);
     if (rc==J19_FLOW_WAIT) return DDERR_WASSTILLDRAWING;
     if (rc!=J19_FLOW_OK) return DDERR_INVALIDPARAMS;
@@ -88,6 +99,9 @@ HRESULT j19_dispatch(j19_device *d,j19_surface *dst,j19_surface *src,
         return DDERR_SURFACELOST;
     }
     return DD_OK;
+missing:
+    d->lost=TRUE;
+    return DDERR_SURFACELOST;
 }
 HRESULT j19_ready(j19_device *d, j19_surface *s, BOOL wait)
 {
@@ -104,7 +118,7 @@ HRESULT j19_ready(j19_device *d, j19_surface *s, BOOL wait)
             !d->ops->sample(d,d->flow.jobs[d->flow.index].engine,wait,&sample)) break;
         rc=j19_flow_advance(&d->flow,&sample,d->ops->milliseconds(d),&post);
         if (rc==J19_FLOW_OK) {
-            j19_d3d_retire(d);
+            if (!j19_d3d_retire(d)) return DDERR_SURFACELOST;
             d->writing=d->reading=NULL;
             return DD_OK;
         }
@@ -228,6 +242,10 @@ static DWORD allocate_object(DD_CREATESURFACEDATA *p,BOOL buffer)
         if (!s && !v->serial) s=v;
     }
     if (!s || d->last_serial==UINT_MAX) return HANDLED(p,DDERR_OUTOFVIDEOMEMORY);
+    if (!buffer) {
+        hr=j19_ready(d,NULL,TRUE);
+        if (hr!=DD_OK) return HANDLED(p,hr);
+    }
     s->owner=owner;
     s->caps=l->ddsCaps.dwCaps;
     if (buffer) {
@@ -254,6 +272,15 @@ static DWORD allocate_object(DD_CREATESURFACEDATA *p,BOOL buffer)
         d->ops->release(d,s);
         j19_zero(s,sizeof *s);
         return HANDLED(p,DDERR_OUTOFVIDEOMEMORY);
+    }
+    /* VB/IB data is captured by the CPU. Only the validated, expanded
+     * vertices inside private command storage ever need GT visibility. */
+    s->backed=TRUE;
+    if (!buffer && j19_pt_install(d->table,s->image.handle)) {
+        /* No runtime object was published. Preserve the private record
+         * even when the failed write may already have reached the GT. */
+        d->lost=TRUE;
+        return HANDLED(p,DDERR_SURFACELOST);
     }
     /* Publish only after allocation, binding and validation have succeeded. */
     s->serial=++d->last_serial;
@@ -282,8 +309,12 @@ static DWORD release_object(DD_DESTROYSURFACEDATA *p,BOOL buffer)
     if (!s) return HANDLED(p,DDERR_SURFACELOST);
     if (!!s->buffer_kind!=buffer) return HANDLED(p,DDERR_INVALIDOBJECT);
     if (s->locked || s->refs) return HANDLED(p,DDERR_SURFACEBUSY);
-    hr=j19_ready(d,s,TRUE);
+    hr=j19_ready(d,buffer?s:NULL,TRUE);
     if (hr!=DD_OK) return HANDLED(p,hr);
+    if (!buffer && j19_pt_remove(d->table,s->image.handle)) {
+        d->lost=TRUE;
+        return HANDLED(p,DDERR_SURFACELOST);
+    }
     j19_d3d_forget(d,s);
     s->local->dwReserved1=s->global->dwReserved1=0;
     s->global->fpVidMem=0;
@@ -517,23 +548,36 @@ BOOL j19_shutdown(DHPDEV p)
         j19_d3d_detach(d);
     }
     if (!d->ops || !d->ops->quiesce || !d->ops->quiesce(d) ||
-        !d->arena || d->arena->epoch!=d->flow.epoch ||
+        !d->arena || d->arena->epoch!=d->flow.epoch || !d->table ||
+        d->table->arena!=d->arena ||
         !d->ops->unmap || !d->ops->release) {
         /* Leave all pins with the owner and allow another stop attempt.
          * Never release an old grant through a different arena epoch. */
         d->lost=TRUE;
         return FALSE;
     }
-    j19_d3d_retire(d);
     /* An abort with a possibly outstanding tail needs a fresh hardware
      * epoch even after confirmed quiescence. Never reuse these receipts. */
     if (d->flow.count) d->lost=TRUE;
+    for (i=0;i<J19_SURFACES;i++) {
+        j19_surface *s=d->surfaces+i;
+        if (s->backed && s->locked) {
+            d->ops->unmap(d,s);
+            s->locked=FALSE;
+        }
+    }
+    if (d->lost && d->table->state!=J19_PT_CLOSED && j19_pt_drain(d->table)) return FALSE;
+    if (!j19_d3d_retire(d)) return FALSE;
     d->writing=d->reading=NULL;
     for (i=0;i<J19_SURFACES;i++) {
         j19_surface *s=d->surfaces+i;
-        if (!s->serial) continue;
+        if (!s->backed) continue;
         /* Never follow old runtime-owned DD object pointers during teardown. */
-        if (s->locked) d->ops->unmap(d,s);
+        if (!s->buffer_kind && d->table->state!=J19_PT_CLOSED &&
+            j19_pt_remove(d->table,s->image.handle)) {
+            d->lost=TRUE;
+            return FALSE;
+        }
         d->ops->release(d,s);
         j19_zero(s,sizeof *s);
     }

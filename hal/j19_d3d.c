@@ -33,13 +33,22 @@ void j19_d3d_detach(j19_device *d)
     adapter=NULL;
     for (unsigned i=0;i<J19_CONTEXTS;i++) discard(&d->render->contexts[i]);
 }
-void j19_d3d_retire(j19_device *d)
+BOOL j19_d3d_retire(j19_device *d)
 {
     j19_render *r=d->render;
-    if (!r) return;
-    while (r->pages) r->release(d,r->state[--r->pages]);
+    if (!r) return TRUE;
+    while (r->pages) {
+        j19_gtt_handle h=r->state[r->pages-1];
+        if (d->table->state!=J19_PT_CLOSED && j19_pt_remove(d->table,h)) {
+            d->lost=TRUE;
+            return FALSE;
+        }
+        --r->pages;
+        r->release(d,h);
+    }
     r->count=0;
     d->held=0;
+    return TRUE;
 }
 
 static j19_context *context(unsigned id)
@@ -251,6 +260,10 @@ static HRESULT stage(j19_context *c,unsigned n,unsigned *error)
             }
             if (!r->acquire(d,h)) { hr=DDERR_OUTOFVIDEOMEMORY; goto rollback; }
             ++r->pages;
+            if (j19_pt_install(d->table,*h)) {
+                d->lost=TRUE;
+                return DDERR_SURFACELOST;
+            }
             if (!j19_engine_render(d->arena,t,*h,d->status,r->mode,r->urb_kb,
                                    d->submitted+i+1,draw,source?&tex:NULL,&plan->batch,&plan->job)) {
                 hr=DDERR_UNSUPPORTED;
@@ -274,7 +287,7 @@ static HRESULT stage(j19_context *c,unsigned n,unsigned *error)
     if (hr!=DD_OK && !d->writing) goto rollback;
     return hr;
 rollback:
-    j19_d3d_retire(d);
+    if (!j19_d3d_retire(d)) return DDERR_SURFACELOST;
     return hr;
 }
 
