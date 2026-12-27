@@ -1,0 +1,215 @@
+/* TEST IMAGE ONLY: private fake BAR, DMA, process and clock. Completion is
+ * modeled from the packet bytes, never from a production "complete" hook. */
+#include "../hal/j19_owner.h"
+typedef unsigned U;
+typedef unsigned char Byte;
+enum { PAGE=4096, DMA=0x100000, USER=0x11000000, PHYS=0x3000000,
+       EPOCH=1, GPU=0x1000000, RANGE=0x200000, PTE=J19_GTTADR/4+GPU/PAGE };
+_Alignas(PAGE) static U mmio[J19_BAR0_BYTES/4];
+_Alignas(PAGE) static Byte backing[DMA],stage[DMA];
+static j19_owner o;
+static j19_pool pool;
+static j19_gtt_arena arena;
+static j19_link link;
+static j19_gtt_handle scratch;
+static U fault,pid,now,stopped,bad,waits,commits,maps,limit,checks;
+static U aliases[DMA/PAGE],clients[DMA/PAGE];
+static U lengths[4],issuers[4];
+static Byte snaps[4][65536];
+
+static int held(void *p,U epoch) { return p==&o && epoch==EPOCH && fault!=7; }
+static int confirm(void *p,U epoch,U what)
+{
+    if (!held(p,epoch)) return 0;
+    if (what==J19_GT_ACCESS) return !stopped && fault!=8;
+    if (what==J19_GT_IDLE) return !o.window.port.busy;
+    return what==J19_GT_STOPPED && stopped && fault!=9;
+}
+static int barrier(void *p,U how)
+{
+    ++checks;
+    return held(p,EPOCH) && (how==J19_RELEASE || how==J19_ACQUIRE) &&
+        !(fault==6 && how==J19_RELEASE) && !(fault==10 && how==J19_ACQUIRE) &&
+        !(fault==11 && checks==4);
+}
+static BOOL stop(void *p,U epoch)
+{
+    if (!held(p,epoch) || fault==5) return FALSE;
+    stopped=1;
+    return TRUE;
+}
+static U process(void *p) { return p==&o?pid:0; }
+static U ticks(void *p) { return p==&o?now:0; }
+static ULONG_PTR expose(void *p,U who,ULONG_PTR base,U at,U n,DWORD flags)
+{
+    (void)flags;
+    if (fault==1 || who!=process(p) || base!=USER || !n || n>DMA ||
+        at>DMA-n || ((at|n)&4095) || aliases[at/PAGE]) return 0;
+    aliases[at/PAGE]=n;
+    clients[at/PAGE]=who;
+    ++maps;
+    /* The modeled process has its own bytes. A stale pointer after hide
+     * cannot change the kernel copy, even if this test writes through it. */
+    j19_copy((Byte *)base+at,stage+at,n);
+    return base+at+(fault==2?4:0);
+}
+static BOOL hide(void *p,U who,U at,U n)
+{
+    if (fault==3) return FALSE;
+    if (p!=&o || !maps || at>=DMA || aliases[at/PAGE]!=n || clients[at/PAGE]!=who) {
+        ++bad;
+        return FALSE;
+    }
+    aliases[at/PAGE]=0;
+    --maps;
+    j19_copy(stage+at,(Byte *)USER+at,n);
+    return TRUE;
+}
+static const Byte *capture(void *p,U who,U kind,const void *token,U off,U n)
+{
+    U i=kind-1;
+    if (i>=4 || (U)token!=0x90000000u+kind || who!=process(p) ||
+        who!=issuers[i] || off>lengths[i] || n>lengths[i]-off) return NULL;
+    return snaps[i]+off;
+}
+/* Read the modeled GGTT, independently of the pool allocator. */
+static U *translate(U gpu,U mask)
+{
+    if (gpu<GPU || gpu>=GPU+RANGE || (gpu&3)) return NULL;
+    U entry=mmio[PTE+(gpu-GPU)/PAGE];
+    if ((entry&4095)!=mask || entry<PHYS+PAGE || entry>=PHYS+DMA) return NULL;
+    return (U *)(backing+((entry&~4095u)-PHYS)+(gpu&4095));
+}
+static int complete(U engine)
+{
+    if (engine<1 || engine>2 || engine!=o.window.port.busy || stopped) return 0;
+    U *reg=mmio+(engine==1?0x2030:0x22030)/4;
+    U head=reg[1]&4095,tail=reg[0];
+    U *ring=translate(reg[2],1),addr,serial,epoch;
+    if (!ring || head==tail || tail>4095 || (tail&7)) return 0;
+    if (engine==1) {
+        if (ring[head/4]!=0x18800000) return 0;
+        U *batch=translate(ring[head/4+1],1);
+        if (!batch) return 0;
+        U i;
+        for (i=5;i<J19_BATCH_WORDS;i++) if (batch[i]==0x05000000 &&
+             batch[i-5]==0x7a000003 && batch[i-4]==0x11450a1) break;
+        if (i==J19_BATCH_WORDS) return 0;
+        addr=batch[i-3]; serial=batch[i-2]; epoch=batch[i-1];
+    } else {
+        U *flush=ring+((tail-16)&4095)/4;
+        if (flush[0]!=0x13004002 || !(flush[1]&4)) return 0;
+        addr=flush[1]&~4u; serial=flush[2]; epoch=flush[3];
+    }
+    U *done=translate(addr,3);
+    if (!done || epoch!=EPOCH || serial!=commits+1 ||
+        addr!=o.device.flow.address+(engine-1)*64) return 0;
+    done[0]=serial; done[1]=epoch;
+    reg[1]=((reg[1]&0xffe00000u)+((tail<head)<<21))|tail;
+    ++commits;
+    return 1;
+}
+static BOOL wait(void *p,U engine,U left)
+{
+    limit=left;
+    ++waits;
+    if (p!=&o || !left || left>50 || fault==4) return FALSE;
+    if (fault==12) { now+=left; return TRUE; }
+    if (fault==13) return TRUE;
+    if (complete(engine)) return TRUE;
+    ++bad;
+    return FALSE;
+}
+static int start(U arg,U *out)
+{
+    j19_config cfg={800,600,3200,4,524288,50,J19_CONSTANT_ABSOLUTE,16};
+    j19_dma_grant g={(U *)backing,PHYS,0,DMA,EPOCH,J19_MAP_REQUIRED,&o,held};
+    j19_aperture m={mmio,sizeof mmio,0x0f318086,EPOCH,J19_WINDOW_REQUIRED,
+                    GPU,GPU+RANGE,&o,confirm,barrier};
+    j19_platform host={&o,stage,DMA,process,ticks,expose,hide,capture,wait,stop};
+    j19_layout layout;
+    if (arg==2) { cfg.pitch=1600; cfg.bpp=2; host.capture=NULL; }
+    else if (arg!=32) return 0;
+    pid=77;
+    if (j19_gtt_init(&arena,EPOCH,GPU,RANGE) || !j19_pool_open(&pool,&arena,&g) ||
+        !j19_pool_new(&pool,J19_DMA_SCRATCH,PAGE,&scratch)) return 0;
+    for (U i=0;i<RANGE/PAGE;i++) mmio[PTE+i]=PHYS|1;
+    if (fault==14) host.stage=backing;
+    if (fault==15) host.stage=(Byte *)mmio;
+    if (fault==16) cfg.budget=DMA;
+    if (fault==17) cfg.urb_kb=15;
+    if (fault==18) host.wait=NULL;
+    if (fault==19) m.bytes/=2;
+    if (!j19_owner_prepare(&o,&pool,&m,scratch,&host,&cfg,&layout)) return 0;
+    if (layout.epoch!=EPOCH || link.device || j19_owner_prepare(&o,&pool,&m,scratch,&host,&cfg,&layout)) return 0;
+    for (U i=0;i<2;i++) {
+        U *reg=mmio+(i?0x22030:0x2030)/4;
+        reg[2]=layout.ring[i];
+        reg[3]=1;
+        mmio[(i?0x4280:0x4080)/4]=layout.hwsp[i];
+    }
+    if (fault==20) mmio[0x22038/4]^=4096;
+    if (!j19_owner_connect(&o,&link) || j19_owner_connect(&o,&link)) return 0;
+    out[0]=(U)&link; out[1]=(U)DrvGetDirectDrawInfo;
+    out[2]=(U)DrvEnableDirectDraw; out[3]=(U)DrvDisableDirectDraw; out[4]=USER;
+    return 1;
+}
+static int close_owner(void)
+{
+    if (!j19_owner_close(&o) || !j19_owner_close(&o)) return 0;
+    if (pool.state==J19_POOL_CLOSED) return 1;
+    if (pool.count!=1 || maps || link.device || bad) return 0;
+    for (U i=0;i<RANGE/PAGE;i++) {
+        if (mmio[PTE+i]!=(PHYS|1)) return 0;
+        mmio[PTE+i]=0;
+    }
+    return j19_pool_free(&pool,scratch,J19_DMA_SCRATCH) && j19_pool_close(&pool);
+}
+DWORD APIENTRY fixture_owner(U action,U arg,U *out)
+{
+    j19_device *d=&o.device;
+    j19_render *r=&o.render;
+    switch (action) {
+    case 0: return start(arg,out);
+    case 1: now+=arg; return j19_ready(d,NULL,TRUE);
+    case 2:
+        out[0]=pool.count-o.count-(pool.state==J19_POOL_OPEN);
+        out[1]=maps; out[2]=commits; out[3]=d->used;
+        out[4]=d->lost; out[5]=d->enabled; out[6]=bad; out[7]=pool.count;
+        return 1;
+    case 3: pid=arg; return 1;
+    case 4: fault=arg; return 1;
+    case 5: {
+        U n=out[0];
+        if (!arg || arg>4 || n>65536) return 0;
+        j19_copy(snaps[arg-1],out+1,n);
+        lengths[arg-1]=n; issuers[arg-1]=pid;
+        return 0x90000000u+arg;
+    }
+    case 6: out[0]=d->submitted; out[1]=r->pages; out[2]=r->count; out[3]=bad; return 1;
+    case 7: return arg<r->count?(U)&r->plan[arg]:0;
+    case 8: return arg<r->count?(U)&r->plan[arg].job:0;
+    case 9: {
+        if (arg>=r->count || r->plan[arg].kind!=J19_DP2_DRAW) return 0;
+        U addr=r->plan[arg].job.ring[1]-PAGE;
+        for (U i=0;i<3;i++) {
+            U *p=translate(addr+i*PAGE,1);
+            if (!p) return 0;
+            j19_copy(out+i*1024,p,PAGE);
+        }
+        return 1;
+    }
+    case 10:
+        out[0]=waits; out[1]=limit; out[2]=d->flow.count; out[3]=o.window.port.busy;
+        out[4]=d->flow.fault; out[5]=stopped; out[6]=pool.count; out[7]=link.device!=NULL;
+        out[8]=o.window.table.count; out[9]=o.window.state;
+        return 1;
+    case 11: return close_owner();
+    case 12: return complete(o.window.port.busy);
+    case 13: return (U)backing;
+    case 14: return (U)mmio;
+    case 15: now=arg; return 1;
+    case 16: return (U)stage;
+    default: return 0;
+    }
+}

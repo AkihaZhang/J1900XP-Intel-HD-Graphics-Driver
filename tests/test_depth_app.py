@@ -83,8 +83,8 @@ class DepthApp(MockXP):
             return super().d3d(name,obj,*a)
         return 0
 
-def driver(record):
-    d=Depth()
+def driver(record,device=Depth):
+    d=device()
     c=d.new()
     assert not d.z(1) and not d.register(1,12)
     assert d.draw(c,*record,flags=1,fvf=0x44,stride=20,count=24)==(0,0)

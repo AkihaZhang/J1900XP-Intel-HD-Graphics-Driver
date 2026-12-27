@@ -1,0 +1,212 @@
+"""Execute the private XPDM adapter in x86 with a fake platform.
+Only modeled hardware here. No renderer or simulated queue in the product.
+"""
+import unittest
+import pefile
+from test_driver import BIN, Image, OUT, word
+from test_hal import Hal, obj, BUSY, LOST, PARAM
+from test_d3dhal import STATES, VERTS, TRI, TEX, RT
+from test_buffers import Buffers, BIND, DRAW
+from test_depth import Depth
+from test_depth_app import DepthApp, RESULT, driver, reference
+from test_transfer import fill, blt, S, D, E, C
+from test_stretch import check_quad, pixels
+
+class Binding:
+    binary='owner.pe'
+    instruction_limit=8000000
+    def __init__(self,*a):
+        super().__init__(*a)
+        assert self.base==0x11000000
+        self.uc.mem_map(self.base,0x100000)
+        self.dma=self.control(13)
+        self.bar=self.control(14)
+        self.stage=self.control(16)
+        assert min(self.dma,self.bar,self.stage)>=0x81000000
+    def report(self):
+        assert self.control(10)
+        return self.get(OUT,10)
+    def finish(self):
+        assert self.control(11) and self.control(11)
+        assert not self.report()[6] and not self.report()[7] and not self.report()[8]
+    def close(self):
+        super().close()
+        self.finish()
+    def gpu(self,addr,flags):
+        pte=self.get(self.bar+0x200000+4*(addr>>12))[0]
+        assert pte&4095==flags and 0x3001000<=pte<0x3100000
+        return self.dma+(pte&~4095)-0x3000000+(addr&4095)
+    def off(self,i):
+        return self.get(obj(i)+72)[0]
+
+class Board(Binding,Depth): pass
+class Indexed(Binding,Buffers): pass
+class RGB(Binding,Hal): pass
+
+class OwnerTest(unittest.TestCase):
+    def test_isolation(self):
+        for bpp in (2,4):
+            d=RGB(2) if bpp==2 else Board()
+            assert d.report()[6:9]==(6,1,5)
+            assert not d.create(0,7,5) and not d.create(1,3,2)
+            off=d.off(0)
+            assert off>=6*4096 and off!=d.off(1)
+            for base in (0,1,65535,d.base+1,0x7ffff000,0x80000000,d.dma,0xfffffff0):
+                assert d.lock(0,base=base)[0]==PARAM and not d.stats()[1]
+            before=bytes((3*i+19)&255 for i in range(4096))
+            d.put(d.dma+off,before)
+            area=(2,1,6,4)
+            hr,ptr=d.lock(0,area,0)
+            assert not hr and d.stats()[1]==1
+            assert ptr==d.base+off+64+2*bpp
+            visible=set(y*64+x for y in range(1,4) for x in range(2*bpp,6*bpp))
+            assert d.uc.mem_read(d.base+off,4096)==bytes(b if i in visible else 0 for i,b in enumerate(before))
+            d.put(d.base+off,b'\x98'*4096)
+            assert d.uc.mem_read(d.dma+off,4096)==before
+            assert not d.unlock(0)
+            expected=bytes(0x98 if i in visible else b for i,b in enumerate(before))
+            assert d.uc.mem_read(d.dma+off,4096)==expected
+            d.put(d.base+off,b'\xff'*4096)
+            hr,ptr=d.lock(0,flags=0x10)
+            assert not hr and d.uc.mem_read(ptr,7*bpp)==expected[:7*bpp]
+            d.put(ptr,b'\x77'*4096)
+            assert not d.unlock(0) and d.uc.mem_read(d.dma+off,4096)==expected
+            assert not d.destroy(0)
+            for address in d.dma,d.stage: assert not any(d.uc.mem_read(address+off,4096))
+            assert not d.create(0,7,5) and d.off(0)==off
+            hr,ptr=d.lock(0)
+            assert not hr and not any(d.uc.mem_read(ptr,4096))
+            d.control(3,44)
+            assert d.unlock(0)==LOST
+            d.close()
+
+    def test_two_engines(self):
+        d=Board()
+        c=d.new()
+        assert not d.register(0,10)
+        assert not d.create(1,7,5,TEX) and not d.register(1,11)
+        assert not d.create(2,32,28,RT) and not d.register(2,12)
+        cmd=STATES+fill(11,S,C)+blt(11,S,12,D,2)+blt(12,E,11,S)+TRI
+        assert d.draw(c,cmd)==(0,0) and d.summary()==(4,2,4)
+        assert d.report()[:4]==(0,0,4,2)
+        assert d.status(0)==BUSY and d.lock(1)[0]==BUSY
+        f=d.plan(0)
+        assert d.gpu(f[4],3)==d.dma+d.off(1)
+        check_quad(d.plan(1),D,S,7,5,pixels(7,5),linear=True)
+        assert d.plan(2)[4]==f[4]
+        d.plan(3)
+        for i,engine in enumerate((2,1,2,1)):
+            assert d.report()[3]==engine
+            tail,head,start,ctrl=d.get(d.bar+(0x2030 if engine==1 else 0x22030),4)
+            j=d.control(8,i)
+            count=d.get(j+16)[0]
+            assert ctrl==1 and head+count*4==tail
+            assert d.get(d.gpu(start,1)+head,count)==d.get(j+20,count)
+            assert d.control(12)
+            assert d.status(1)==(BUSY if i<3 else 0)
+        assert d.stats()[:3]==(3,0,4) and d.report()[:4]==(0,0,0,0)
+        d.close()
+
+    def test_indexed(self):
+        d=Indexed()
+        c,va,ia=d.create_pair()
+        assert d.report()[8]==6  # boot pages and one color. No VB/IB PTE.
+        d.put(va,b'\xff'*60)
+        d.put(ia,b'\xff'*8)
+        assert d.draw(c,STATES+BIND+DRAW,b'')==(0,0)
+        page,cmd,_=d.plan(0)
+        assert cmd[84:86]==(4,3)
+        for j,src in enumerate((2,0,1)):
+            assert page[1536+16*j:1548+16*j]==VERTS[src*16:src*16+12]
+        assert not d.release(1) and not d.release(2) and not d.step(7)
+        assert d.report()[:4]==(1,43,0,0)
+        d.close()
+
+    def test_d16_diagnostic(self):
+        with pefile.PE(str(BIN/'j19depth.exe')) as app:
+            capture=DepthApp(app,'pass')
+            capture.run(0,RESULT)
+            assert driver(capture.record,Board)==reference()
+
+    def test_bootstrap(self):
+        for fault in (11,14,15,16,17,18,19,20):
+            d=Board.__new__(Board)
+            Image.__init__(d,'owner.pe')
+            d.control(4,fault)
+            assert not d.control(0,32)
+            assert not d.report()[7]
+            if fault in (11,16,20):
+                assert d.report()[6]>1
+                d.control(4,5)
+                assert not d.control(11)
+            d.control(4,0)
+            d.finish()
+
+    def test_alias_and_stop_failures(self):
+        d=Board()
+        assert not d.create(0)
+        for fault in (1,2):
+            d.control(4,fault)
+            assert d.lock(0)[0]==PARAM and not d.stats()[1]
+        d.control(4,0)
+        assert not d.lock(0,flags=0x20)[0]
+        d.control(4,3)
+        assert d.unlock(0)==LOST and d.stats()[1]==1
+        for fault in (5,9,3,3,7):
+            d.control(4,fault)
+            assert not d.control(11)
+            assert d.report()[6:9]==(7,1,6) and d.stats()[1]==1
+        d.control(4,0)
+        d.finish()
+
+    def test_visibility_failure(self):
+        d=Indexed()
+        c,_,_=d.create_pair()
+        d.control(4,10)  # acquire barrier fails during a VB snapshot
+        assert d.draw(c,STATES+TRI)==(LOST,4)
+        assert d.summary()==(0,0,0) and d.stats()[4]
+        d.control(4,0)
+        d.finish()
+        d=Board()
+        assert not d.create(0)
+        hr,p=d.lock(0,flags=0x20)
+        assert not hr
+        d.put(p,word(C))
+        d.control(4,6)  # hide succeeded, DMA release barrier failed
+        assert d.unlock(0)==LOST and not d.stats()[1]
+        assert d.blt(0,S)==LOST
+        assert not d.control(11)
+        d.control(4,0)
+        d.finish()
+
+    def test_failed_wait(self):
+        for fault in (4,7,8,10,12,13):
+            d=Board()
+            c=d.new()
+            assert d.draw(c,STATES+TRI)==(0,0)
+            d.control(4,fault)
+            assert d.step(1)==LOST
+            assert d.report()[6:9]==(8,1,7) and d.summary()==(1,1,1)
+            assert d.lock(0)[0]==LOST
+            if fault==12: assert d.report()[4]==3
+            d.control(4,5)
+            assert not d.control(11)
+            assert d.report()[6:9]==(8,1,7)
+            d.control(4,0)
+            d.finish()
+
+    def test_busy_and_wrap(self):
+        d=RGB(2)
+        assert not d.create(0) and not d.create(1)
+        r=(0,0,14,14)
+        d.control(15,0xfffffff8)
+        for i in range(100):
+            assert not d.blt(0,r,1,r,flags=0x10000,key=(7,7))
+            assert d.status(1)==BUSY
+            assert not d.step(14)
+            assert d.report()[:2]==(i+1,36)
+        assert d.get(d.bar+0x22034)[0]>>21==1
+        assert d.stats()[2]==100
+        d.close()
+
+if __name__=='__main__': unittest.main()

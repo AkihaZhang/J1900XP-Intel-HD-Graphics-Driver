@@ -80,7 +80,7 @@ for src in ['dp2/j19_dp2.c','gen7/j19_blt.c','gen7draw/j19_draw.c',
     print(obj, 'checked references')
 
 hal_objects=[out/(n+'.o') for n in ('j19_gtt','j19_blt','j19_dd','j19_dp2','j19_draw','j19_target','j19_pipe')]
-for src in ['hal/abi.c','hal/j19_hal.c','hal/j19_d3d.c','engine/j19_engine.c',
+for src in ['hal/abi.c','hal/j19_hal.c','hal/j19_d3d.c','hal/j19_owner.c','engine/j19_engine.c',
             'engine/j19_flow.c','engine/j19_port.c','engine/j19_window.c','gtt/j19_resident.c','gtt/j19_pool.c']:
     obj=out/(Path(src).stem+'.o')
     run(cc,*kernel,'-c',src,'-o',obj)
@@ -128,11 +128,14 @@ run(tools/'lld-link','/dll','/subsystem:native,5.01','/machine:x86','/nodefaultl
 with pefile.PE(str(out/'trace_dd.pe')) as test:
     assert not hasattr(test,'DIRECTORY_ENTRY_IMPORT')
 
-# Exercise the same x86 HAL objects. Only this fixture owns synthetic memory
-# and links the CPU queue. There is no fixture entry in the product DLL.
-run(cc,*kernel,'-c','tests/hal.c','-o',out/'hal_fixture.o')
-run(tools/'lld-link','/dll','/subsystem:native,5.01','/machine:x86','/nodefaultlib',
-    '/entry:fixture@12','/release','/base:0x300000','/timestamp:0','/out:build/hal.pe',
-    out/'hal_fixture.o',out/'j19_submit.o',*hal_objects)
-with pefile.PE(str(out/'hal.pe')) as test:
-    assert not hasattr(test,'DIRECTORY_ENTRY_IMPORT')
+# Both fixtures use the product x86 HAL objects. Only hal.pe links the CPU
+# queue. owner.pe models a BAR and DMA grant. Neither enters the product.
+for name,entry,base,extra in [('hal','fixture','0x300000',[out/'j19_submit.o']),
+                              ('owner','fixture_owner','0x81000000',[])]:
+    obj=out/(name+'_fixture.o')
+    run(cc,*kernel,'-c',f'tests/{name}.c','-o',obj)
+    run(tools/'lld-link','/dll','/subsystem:native,5.01','/machine:x86','/nodefaultlib',
+        f'/entry:{entry}@12','/release','/base:'+base,'/timestamp:0',f'/out:build/{name}.pe',
+        obj,*extra,*hal_objects)
+    with pefile.PE(str(out/(name+'.pe'))) as test:
+        assert not hasattr(test,'DIRECTORY_ENTRY_IMPORT')

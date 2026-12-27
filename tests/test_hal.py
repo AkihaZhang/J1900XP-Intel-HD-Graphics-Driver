@@ -13,9 +13,10 @@ BUSY, LOST, LOCKED, NOMEM, RECT = map(dd,(540,450,430,380,150))
 PARAM, UNSUPPORTED = 0x80070057, 0x80004001
 
 class Hal(Image):
+    binary='hal.pe'
     instruction_limit=2500000
     def __init__(self,bpp=4,render=False):
-        super().__init__('hal.pe')
+        super().__init__(self.binary)
         self.bpp=bpp
         self.render=render
         assert self.control(0,32 if render else bpp)==1

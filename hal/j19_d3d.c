@@ -433,6 +433,10 @@ static HRESULT decode(j19_context *c,const unsigned char *cmd,unsigned len,
         v->bytes=s->bytes;
         v->data=s->locked || !adapter->render->buffer ? NULL : adapter->render->buffer(adapter,s);
     }
+    if (adapter->lost) {
+        j19_zero(r->views,sizeof r->views);
+        return DDERR_SURFACELOST;
+    }
     j19_copy(next,&c->dp2,sizeof *next);
     rc=j19_dp2_decode_groups(next,cmd,len,vb,bytes,fvf,&list,r->groups,J19_EVENTS,&n,error);
     j19_zero(r->views,sizeof r->views);

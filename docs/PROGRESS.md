@@ -23,7 +23,9 @@
 | `97aa8e3` [DP2](../dp2/README.md) | D3D9 颜色填充、复制、点采样和线性缩放，混合命令回放 |
 | [0.3.0-alpha.1](https://github.com/AkihaZhang/J1900XP-Intel-HD-Graphics-Driver/releases/tag/v0.3.0-alpha.1) | 发布检测包与开发包，解压重新编译后九个文件一致 |
 | `0da2ddd` [私有内存池](../gtt/README.md) | 受控 DMA 授权、按角色分配、驻留引用和整页回收 |
-| [映射后端](../engine/README.md) | 受控 GGTT 和命令环访问、渲染批次上传与回读、异常停机检查 |
+| `1403458` [映射后端](../engine/README.md) | 受控 GGTT 和命令环访问、渲染批次上传与回读、异常停机检查 |
+| `a44ecbf` | 表面、锁和批次回收失败时保留所有权，支持停机重试 |
+| [离屏后端](../hal/README.md) | 将 x86 HAL、暂存映射、GGTT、双引擎和有界等待串联，平台服务仍由测试提供 |
 
 ## 已做的离线核对
 
@@ -31,6 +33,7 @@
 - 宿主 C 测试启用 ASan 和 UBSan。模拟命令环完成 4 万次提交，覆盖 27 次 RCS 和 314 次 BCS 绕回。另测 1600 次色键作业与 14 种命令损坏。
 - `tests/test_scene.py` 执行 x86 EXE，构造 DP2 数据，调用 x86 HAL，再用 CPU 模型核对 EU 程序和像素。64×64 图像及行填充相符。实际 XP 运行库生成的命令仍需要采样确认。
 - `tests/test_depth_app.py` 在 x86 模拟器中执行 `j19depth.exe`，重建 DP2 输入并经过 x86 HAL、离线 EU 和深度模型，逐像素比较 4096 个 ARGB 和 D16 值。仅把颜色读回送回 EXE，深度样本由模型单独检查。
+- `tests/test_owner.py` 使用独立的 x86 后端映像。对照实际上传至模拟 DMA 区域的批次和环形命令，回放 D16 场景、顶点与索引、RGB565 色键和混合引擎作业。检查故障时不继续发布、不提前复用。
 - 设置 `J19_GENXML` 指向 Mesa 22.3.6 的 `src/intel/genxml/gen7.xml` 可额外检查六种渲染批次的包布局。该检查无法确认 GPU 执行语义。
 
 ## 继续开发入口

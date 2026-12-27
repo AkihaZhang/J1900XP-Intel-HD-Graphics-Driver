@@ -38,7 +38,7 @@
 | `gtt/`、`gen7/`、`submit/` | GGTT 分配与页表计划、二维命令、环形队列与超时恢复 | 受控地址、模拟提交与 CPU 像素模型 |
 | `preflight/` | 在开发机核对 XP 与 FreeDOS 两份报告 | 使用合成 PCI 数据和模拟固件下的 DOS 真实输出 |
 | `dp2/`、`gen7draw/` | 解析 XP DP2 命令，编码顶点缓冲、布局、三角形、视口和渲染目标片段 | 已链接到显示 DLL，执行仅在离线模型验证 |
-| [hal/](hal/README.md) | XPDM 回调表、资源、句柄和上下文 | 驱动已链接，安装版未接入实际设备 |
+| [hal/](hal/README.md) | XPDM 回调表、资源、上下文、暂存锁和双引擎提交 | x86 代码通过模拟平台联调，安装版未接入实际设备 |
 | [gen7pipe/](gen7pipe/README.md)、[engine/](engine/README.md) | EU 程序、RCS 渲染批次和 BCS 复制命令 | 通过离线状态和顺序检查，硬件未执行 |
 | `tests/` | x86 二进制模拟、来自测试程序的顶点和离线编码器联调 | 模拟运行库连接 EXE 和 HAL，缺少真实 XP 图形栈 |
 
