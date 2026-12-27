@@ -1,6 +1,6 @@
 # J19D3D · Windows XP SP2 / SP3 32 位图形验证
 
-从本机桌面打开命令提示符，切换到程序所在的可写目录，运行 `j19d3d.exe`。程序在当前目录新建 `j19d3d.txt`（重名时使用 `j19d3d-001.txt` 至 `j19d3d-999.txt`）并同步输出到控制台。命令行可用 `echo %ERRORLEVEL%` 查看退出码。全程使用隐藏窗口和离屏画面，无需肉眼判断。
+从本机桌面打开命令提示符，切换到程序所在的可写目录，分别运行 `j19d3d.exe`、`j19scene.exe` 和 `j19depth.exe`。各自写入同名 TXT。以第一个程序为例，程序在当前目录新建 `j19d3d.txt`（重名时使用 `j19d3d-001.txt` 至 `j19d3d-999.txt`）并同步输出到控制台。命令行可用 `echo %ERRORLEVEL%` 查看退出码。全程使用隐藏窗口和离屏画面，无需肉眼判断。
 
 XP SP2 已随系统提供 DirectX 9.0c 核心组件。这个检测器只调用核心 Direct3D 9 接口，无需额外的 D3DX 运行库。要成功创建设备，仍需显卡驱动提供对应的 HAL。[微软 DirectX 运行库说明](https://learn.microsoft.com/en-us/windows/win32/dxtecharts/directx-setup-for-game-developers#directx-runtime)
 
@@ -8,7 +8,13 @@ XP SP2 已随系统提供 DirectX 9.0c 核心组件。这个检测器只调用�
 
 程序从系统目录加载 Direct3D 9，依次测试各适配器。每次只申请 HAL 和硬件顶点处理，检查返回的设备类型、适配器序号和顶点处理模式。没有 REF、SW、混合或软件顶点处理回退。`HWVP_only` 表示设备报告仅用硬件顶点处理，独立的 `PUREDEVICE` 优化标志没有申请。[微软顶点处理说明](https://learn.microsoft.com/en-us/windows/win32/direct3d9/processing-vertex-data)
 
-绘制时采用未预变换 XYZ 顶点，在 64×64、无多重采样的 A8R8G8B8 紫红色背景上绘制绿色三角形。程序[读回渲染目标](https://learn.microsoft.com/en-us/windows/win32/api/d3d9/nf-d3d9-idirect3ddevice9-getrendertargetdata)，按实际行跨度逐一检查内部和外部各 4 个 RGB 样点。报告保留调用名和十六进制 HRESULT。
+`j19d3d` 采用未预变换 XYZ 顶点，在 64×64、无多重采样的 A8R8G8B8 紫红色背景上绘制绿色三角形。程序[读回渲染目标](https://learn.microsoft.com/en-us/windows/win32/api/d3d9/nf-d3d9-idirect3ddevice9-getrendertargetdata)，按实际行跨度逐一检查内部和外部各 4 个 RGB 样点。报告保留调用名和十六进制 HRESULT。
+
+`j19scene` 通过顶点和索引缓冲提交两个三角形，使用 2×2 纹理和顶点颜色调制，采样四个区域及背景共 12 个像素。
+
+`j19depth` 创建单采样 D16 和独立的颜色表面，先清屏，再用 XYZRHW 顶点绘制六层重叠矩形。绿色区域应遮住较远的蓝色。Alpha 为 127 的黄色层应完全消失，128 的青色层应通过但不写入深度，随后白色仍能盖住交叠区。裁剪范围外应保留底色。程序只读回颜色，按实际行距检查全部 4096 个 ARGB 值并报告首个出错坐标。屏幕坐标顶点本身不能证明硬件执行了顶点变换。
+
+[场景测试](../tests/test_scene.py)和[深度测试](../tests/test_depth_app.py)通过模拟 Win32 调用、手工构造的 DP2 转换和离线像素模型复核 x86 二进制。后者还独立检查每个模拟 D16 样本。真实的 XP 运行库、硬件执行与回读仍需实测。
 
 | 退出码 | 含义 |
 |---|---|
@@ -23,7 +29,7 @@ XP SP2 已随系统提供 DirectX 9.0c 核心组件。这个检测器只调用�
 
 ## 单独构建
 
-在本目录使用 LLVM-MinGW 的 32 位工具链，无需链接 CRT 或 D3DX。
+在本目录使用 LLVM-MinGW 的 32 位工具链，无需链接 CRT 或 D3DX。其余两个程序替换下面命令中的源文件名和输出文件名即可。
 
 ```sh
 i686-w64-mingw32-clang -std=c11 -Os -Wall -Wextra -Werror \

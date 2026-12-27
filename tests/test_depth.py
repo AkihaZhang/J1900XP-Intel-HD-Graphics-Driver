@@ -66,14 +66,22 @@ def constant_triangles(page,cmd):
     return verts
 
 def fragment_model(page,cmd,pitch,zbuf,colors):
-    # Only examples using constant Z, opaque diffuse and integer sample centers.
+    # Only examples using constant Z, constant diffuse and integer sample centers.
     verts=constant_triangles(page,cmd)
     assert not (unpack_from('<I',page,0x140)[0]>>31)
     left,top,right,bottom=coverage(page)
     z=round(verts[0][2]*65535)
     zctl=unpack_from('<I',page,0x188)[0]
     func=zctl>>27&7
-    color_mask=unpack_from('<I',page,0x144)[0]>>24&15
+    mask=unpack_from('<I',page,0x144)[0]
+    assert mask>>16&1==cmd[63]>>25&1
+    if mask>>16&1:
+        a=verts[0][7]
+        ref=unpack_from('<I',page,0x1c4)[0]
+        assert ref<=255
+        if not (True,False,a<ref,a==ref,a<=ref,a>ref,a!=ref,a>=ref)[mask>>13&7]:
+            return set()
+    color_mask=mask>>24&15
     assert color_mask in (0,15)
     touched=set()
     for i in range(0,len(verts),3):

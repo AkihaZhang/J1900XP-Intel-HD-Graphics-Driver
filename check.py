@@ -42,7 +42,7 @@ if os.environ.get("J19_GENXML"):
 for script in ['compat/check_xp.py','compat/test_chain.py','compat/test_kernel.py','preflight/test_preflight.py',
                'tests/test_driver.py','tests/test_blit.py','tests/test_tools.py','tests/test_hal.py',
                'tests/test_ddraw.py','tests/test_d3dhal.py','tests/test_buffers.py','tests/test_resident.py','tests/test_eu.py',
-               'tests/test_screen.py','tests/test_pixel.py','tests/test_groups.py','tests/test_depth.py',
+               'tests/test_screen.py','tests/test_pixel.py','tests/test_groups.py','tests/test_depth.py','tests/test_depth_app.py',
                'tests/test_trace.py','tests/test_scene.py','vbecheck/test_vbe.py']:
     run(sys.executable,script)
 inf=Path('build/j19.inf').read_text('ascii')
@@ -52,7 +52,7 @@ assert not any(line.strip() and not line.startswith(';') for line in
 assert inf.count('PCI')==1 and r'PCI\VEN_8086&DEV_0F31' in inf
 assert 'j19mp.sys=1' in inf and 'j19disp.dll=1' in inf and 'InstalledDisplayDrivers,0x00010000,j19disp' in inf
 assert Path('build/j19vbe.com').read_bytes()==Path('vbecheck/j19vbe.com').read_bytes()
-for name in ['j19mp.sys','j19disp.dll','j19.inf','j19probe.exe','j19d3d.exe','j19scene.exe','j19dd7.exe','j19vbe.com']:
+for name in ['j19mp.sys','j19disp.dll','j19.inf','j19probe.exe','j19d3d.exe','j19scene.exe','j19depth.exe','j19dd7.exe','j19vbe.com']:
     data=(Path('build')/name).read_bytes()
     print('%s  %s'%(hashlib.sha256(data).hexdigest(),name))
 print('PASS. All checks offline. No XP kernel, firmware, real monitor or GPU tested.')
