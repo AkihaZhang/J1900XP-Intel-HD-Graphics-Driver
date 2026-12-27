@@ -36,7 +36,7 @@ if (rc == J19_DP2_OK) {
 | [3 · INDEXEDTRIANGLELIST](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2indexedtrianglelist) | 每个三角形三个 WORD 顶点索引和一个 WORD 边标志。只接受 0x100、0x200、0x400 的组合或零 |
 | [8 · RENDERSTATE](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2renderstate) | 每条两个 DWORD。基础状态为 ZENABLE 7（0–2）、CULLMODE 22（1–3）、LIGHTING 137（0 或 1） |
 | [18 · TRIANGLELIST](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2trianglelist) | 一个 WORD 起始顶点索引，头部计数为三角形数，每个取连续 3 个顶点 |
-| [25 · TEXTURESTAGESTATE](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2texturestagestate) | WORD 阶段、WORD 状态、DWORD 值。阶段 0 支持漫反射及单纹理调制，详见渲染管线 |
+| [25 · TEXTURESTAGESTATE](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2texturestagestate) | WORD 阶段、WORD 状态、DWORD 值。阶段 0 支持漫反射、单纹理选择、调制、加法与减法，详见[渲染管线](../gen7pipe/README.md) |
 | [26 · INDEXEDTRIANGLELIST2](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2indexedtrianglelist2) | 整条命令先给一个 WORD 基准索引，再给每个三角形三个 WORD 相对索引。按 32 位相加后逐个检查边界，三条边均可见 |
 | [28 · VIEWPORTINFO](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2viewportinfo) | 单条，四个 DWORD 为 X、Y、宽、高。拒绝空视口和超出目标的视口 |
 | [42 · CLEAR](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2clear) | 标志、颜色、深度位、模板值共 16 字节，紧接计数个 16 字节有符号 RECT。支持颜色、D16 或两者同时清除，未实现模板 |

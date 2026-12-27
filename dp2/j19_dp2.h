@@ -142,7 +142,32 @@ typedef struct j19_dp2_texture {
     j19_u32 handle, color, arg1, arg2, alpha, alpha1, alpha2;
     j19_u32 address_u, address_v, min_filter, mag_filter;
 } j19_dp2_texture;
-enum j19_stage { J19_STAGE_INVALID, J19_DIFFUSE, J19_TEX_RGB, J19_TEX_RGBA };
+/* Stage zero has only two independent inputs. No numeric input to this
+ * table is a native opcode. Keep in the order of eu/stage_ops.asm. */
+enum j19_combine {
+    J19_C_T, J19_C_D, J19_C_MUL, J19_C_ADD, J19_C_T_MINUS_D, J19_C_D_MINUS_T,
+    J19_C_MUL_DD, J19_C_MUL_TT, J19_C_ADD_DD, J19_C_ADD_TT, J19_C_ZERO,
+    J19_C_COUNT
+};
+static inline unsigned j19_expression(unsigned op,unsigned a,unsigned b)
+{
+    if (a>2 || b>2) return J19_C_COUNT;
+    /* D3DTA_CURRENT == D3DTA_DIFFUSE in the first stage. */
+    a=(a==2); b=(b==2);
+    switch (op) {
+    case 2: return a ? J19_C_T : J19_C_D;
+    case 3: return b ? J19_C_T : J19_C_D;
+    case 4: return a!=b ? J19_C_MUL : a ? J19_C_MUL_TT : J19_C_MUL_DD;
+    case 7: return a!=b ? J19_C_ADD : a ? J19_C_ADD_TT : J19_C_ADD_DD;
+    case 10: return a==b ? J19_C_ZERO : a ? J19_C_T_MINUS_D : J19_C_D_MINUS_T;
+    default: return J19_C_COUNT;
+    }
+}
+enum j19_stage {
+    J19_STAGE_INVALID, J19_DIFFUSE, J19_STAGE_TEX=0x100,
+    J19_TEX_RGB=J19_STAGE_TEX|(J19_C_MUL<<4)|J19_C_T,
+    J19_TEX_RGBA=J19_STAGE_TEX|(J19_C_MUL<<4)|J19_C_MUL
+};
 static inline unsigned j19_stage_mode(const j19_dp2_state *s,const j19_dp2_texture *t)
 {
     if (!t->handle) {
@@ -150,14 +175,13 @@ static inline unsigned j19_stage_mode(const j19_dp2_state *s,const j19_dp2_textu
         return (s->known & (J19_HAS_SELECTARG1|J19_HAS_DIFFUSE)) ==
                (J19_HAS_SELECTARG1|J19_HAS_DIFFUSE) ? J19_DIFFUSE : J19_STAGE_INVALID;
     }
-    /* MODULATE, with DIFFUSE == CURRENT on stage zero. No argument
-     * modifiers, third inputs, mipmaps or programmable operations. */
-    if (t->color!=4 || t->arg1!=2 || t->arg2>1 || t->alpha1!=2 ||
+    unsigned rgb=j19_expression(t->color,t->arg1,t->arg2);
+    unsigned alpha=j19_expression(t->alpha,t->alpha1,t->alpha2);
+    if (rgb>=J19_C_COUNT || alpha>=J19_C_COUNT ||
         !t->address_u || t->address_u>3 || !t->address_v || t->address_v>3 ||
         !t->min_filter || t->min_filter>2 || !t->mag_filter || t->mag_filter>2)
         return J19_STAGE_INVALID;
-    if (t->alpha==2) return J19_TEX_RGB;
-    return t->alpha==4 && t->alpha2<=1 ? J19_TEX_RGBA : J19_STAGE_INVALID;
+    return J19_STAGE_TEX|(rgb<<4)|alpha;
 }
 
 /* A DD callback can supply a surface before a runtime handle exists. Keep

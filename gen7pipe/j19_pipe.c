@@ -2,6 +2,7 @@
 #include "j19_pipe.h"
 #include "eu/programs.h"
 typedef unsigned U;
+_Static_assert(J19_C_COUNT<=16 && sizeof stage_ops==16*4*J19_C_COUNT,"EU expressions");
 _Static_assert(sizeof diffuse_vs==17*16 && sizeof diffuse_ps==5*16,"EU lengths");
 _Static_assert(sizeof screen_vs==6*16 && sizeof screen_tex_vs==sizeof screen_vs,
                "screen-space VS payload");
@@ -195,7 +196,15 @@ static int encode(const j19_gtt_arena *a,const j19_dd_surface *rt,
     }
     if (tex) {
         sampler(p,tex,address,&d->texture);
-        words(p+J19_PS/4,stage==J19_TEX_RGB?modulate_rgb_ps:modulate_ps,sizeof modulate_ps/4);
+        U *ps=p+J19_PS/4;
+        words(ps,stage==J19_TEX_RGB?modulate_rgb_ps:modulate_ps,sizeof modulate_ps/4);
+        if (stage!=J19_TEX_RGB && stage!=J19_TEX_RGBA) {
+            /* stage_mode already checked both indices. Only replace four
+             * arithmetic instructions between interpolation and RT write. */
+            U rgb=(stage>>4)&15,alpha=stage&15;
+            words(ps+7*4,stage_ops+rgb*16,12);
+            words(ps+10*4,stage_ops+alpha*16+12,4);
+        }
     } else {
         words(p+J19_PS/4,diffuse_ps,sizeof diffuse_ps/4);
     }

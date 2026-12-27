@@ -161,7 +161,7 @@ static void textured(const char *path,const char *screen)
         if (i==7) v.texture.address_u=0;
         if (i==8) v.texture.min_filter=3;
         if (i==9) v.texture.handle=0;
-        if (i==10) v.texture.arg2=2;
+        if (i==10) v.texture.arg2=3; /* unsupported TFACTOR */
         CHECK(!RUN_TEX());
         t=old; v=saved;
     }

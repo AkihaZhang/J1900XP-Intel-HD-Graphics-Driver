@@ -186,7 +186,7 @@ static int texture_change(j19_dp2_context *ctx, U stage, U key, U value)
     switch (key) {
     case 0: t->handle=value; break;
     case 1:
-        if (value!=2 && value!=4) return J19_DP2_UNSUPPORTED;
+        if (j19_expression(value,0,0)==J19_C_COUNT) return J19_DP2_UNSUPPORTED;
         t->color=value;
         *known=(*known & ~J19_HAS_SELECTARG1) | (value==2 ? J19_HAS_SELECTARG1 : 0);
         break;
@@ -204,7 +204,7 @@ static int texture_change(j19_dp2_context *ctx, U stage, U key, U value)
         else t->alpha2=value;
         break;
     case 4:
-        if (value!=2 && value!=4) return J19_DP2_UNSUPPORTED;
+        if (j19_expression(value,0,0)==J19_C_COUNT) return J19_DP2_UNSUPPORTED;
         t->alpha=value;
         break;
     case 13:

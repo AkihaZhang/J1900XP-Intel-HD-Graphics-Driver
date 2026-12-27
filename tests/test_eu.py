@@ -66,14 +66,23 @@ def run_ps(program, gradients, u, v, sampler=None):
             texels=[sampler(s,t) for s,t in zip(g[10],g[11])]
             for i,row in enumerate(zip(*texels)): g[16+i]=row
             continue
-        if op==0x80600041:
-            assert sampler and fmt&0xf01fffff==0x200077bd
-            assert a&~0xfe0==b&~0xfe0==0x008d0000
-            g[(fmt>>21)&127]=[min(1.,max(0.,x*y)) for x,y in zip(g[(a>>5)&127],g[(b>>5)&127])]
-            continue
-        if op==0x00600001:
-            assert sampler and pc==10 and (fmt,a,b)==(0x2fe003bd,0x008d0260,0)
-            g[127]=g[19]
+        if 7<=pc<=10 and sampler:
+            channel=pc-7
+            dst=124+channel
+            assert (fmt>>21)&127==dst
+            assert (a&~0xfe0)==0x008d0000 and (a>>5)&127 in (12+channel,16+channel)
+            lhs=g[(a>>5)&127]
+            if op==0x00600001:
+                assert fmt&0xf01fffff==0x200003bd and not b
+                g[dst]=lhs
+                continue
+            assert op in (0x80600040,0x80600041) and fmt&0xf01fffff==0x200077bd
+            assert b&~0x4fe0==0x008d0000 and (b>>5)&127 in (12+channel,16+channel)
+            rhs=g[(b>>5)&127]
+            if b&0x4000:
+                assert op==0x80600040
+                rhs=[-x for x in rhs]
+            g[dst]=[min(1.,max(0.,x*y if op==0x80600041 else x+y)) for x,y in zip(lhs,rhs)]
             continue
         assert op==0x0060005a and fmt&0xf01fffff==0x200077bd
         assert a&~0xff0==0 and b==0x008d0040

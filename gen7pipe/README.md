@@ -11,3 +11,11 @@
 - [深度测试](../tests/test_depth.py) 用编译出的 x86 HAL 和独立 CPU 模型核对绑定、交叠、写入开关和跨块清屏。[独立解码](../tests/check_genxml.py) 从生成的批次核对字段。物理内存地址变换、像素覆盖、缓存可见性和 D16 舍入仍需在 0F31 上测试。
 
 依据包括 Intel [Valleyview 第 2b 卷第 37–42 页](https://cdrdv2-public.intel.com/690874/intel-os-gfx-prm-vol2-cmd-ref-instructions.pdf#page=37)、[SF 格式](https://cdrdv2-public.intel.com/690874/intel-os-gfx-prm-vol2-cmd-ref-instructions.pdf#page=137)、[深度比较和写入](https://cdrdv2-public.intel.com/690878/intel-os-gfx-prm-vol2-cmd-ref-structures.pdf#page=95)、[平铺布局](https://cdrdv2-public.intel.com/690888/intel-os-gfx-prm-vol5-memory-views.pdf)，以及微软 [DP2 深度绑定](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2setdepthstencil)和[格式枚举](https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dformat)。
+
+## 第零级纹理混合
+
+在有二维纹理的固定功能绘制中，RGB 和 Alpha 分别处理 [SELECTARG1、SELECTARG2、MODULATE、ADD 和 SUBTRACT](https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dtextureop)。输入取纹理或漫反射颜色。第零级的 [CURRENT 等同于 DIFFUSE](https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dta)。允许两个参数相同，减法保持顺序，运算结果限制在 0 到 1 之间。尚不处理多级组合、参数修饰符、常量颜色或多层 MIP。
+
+[EU 指令表](eu/stage_ops.asm)由 Mesa 工具以 Bay Trail 为目标离线汇编。驱动在固定采样和写回之间选择四条指令，前三条负责 RGB，第四条负责 Alpha。只有驱动提供的 11 种表达式可以入选。运行时没有原始 EU 指令入口。原有两种调制程序保留原始字节。
+
+[组合测试](../tests/test_combine.py)从编译出的 x86 HAL 取回状态页，运行独立的 SIMD8 指令模型，对照输入表达式计算 121 种组合与 45 组参数变体。另测提交前遇到无效操作或参数的回滚。该测试不执行实体 GPU。
