@@ -137,12 +137,12 @@ def tests(app):
         Scene(app,case).run(code,line)
     print('PASS: j19scene.exe x86, %d API and failure scenarios (modeled)'%len(cases))
 
-def raster(page,texture,image,covered,offset):
+def raster(page,texture,image,covered,offset,arithmetic=None,ps_end=0x500):
     # Independently model this one XY-aligned, W=1 scene, integer sample
     # centers and the D3D top-left fill rule. Never call this in the driver.
     vs=page[0x300:0x410]
-    ps=page[0x440:0x500]
-    coeff=struct.unpack_from('<48f',page,0x200)
+    ps=page[0x440:ps_end]
+    coeff=struct.unpack_from('<48f',page,0x200) if arithmetic is None else ()
     matrix=struct.unpack_from('<6f',page,0xc0)
     assert matrix==(32,-32,1,32,32,0)
     raw=[((x,y,z,1.),tuple(c/255 for c in (r,g,b,a)),(s,t,0.,1.))
@@ -177,7 +177,7 @@ def raster(page,texture,image,covered,offset):
     for start in range(0,len(spans),8):
         block=spans[start:start+8]
         addresses,u,v=zip(*(block+[block[0]]*(8-len(block))))
-        rgba=run_ps(ps,gradients,u,v,sampler)
+        rgba=run_ps(ps,gradients,u,v,sampler,arithmetic)
         for ptr,(r,g,b,a) in zip(addresses[:len(block)],rgba):
             image[ptr:ptr+4]=bytes(round(val*255) for val in (b,g,r,a))
 

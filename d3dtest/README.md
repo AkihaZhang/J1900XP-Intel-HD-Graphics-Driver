@@ -1,6 +1,6 @@
 # J19D3D · Windows XP SP2 / SP3 32 位图形验证
 
-从本机桌面打开命令提示符，切换到程序所在的可写目录，分别运行 `j19d3d.exe`、`j19scene.exe`、`j19depth.exe` 和 `j19shader.exe`。各自写入同名 TXT。以第一个程序为例，程序在当前目录新建 `j19d3d.txt`（重名时使用 `j19d3d-001.txt` 至 `j19d3d-999.txt`）并同步输出到控制台。命令行可用 `echo %ERRORLEVEL%` 查看退出码。全程使用隐藏窗口和离屏画面，无需肉眼判断。
+从本机桌面打开命令提示符，切换到程序所在的可写目录，分别运行 `j19d3d.exe`、`j19scene.exe`、`j19depth.exe`、`j19shader.exe` 和 `j19tex.exe`。各自写入同名 TXT。以第一个程序为例，程序在当前目录新建 `j19d3d.txt`（重名时使用 `j19d3d-001.txt` 至 `j19d3d-999.txt`）并同步输出到控制台。命令行可用 `echo %ERRORLEVEL%` 查看退出码。全程使用隐藏窗口和离屏画面，无需肉眼判断。
 
 XP SP2 已随系统提供 DirectX 9.0c 核心组件。这个检测器只调用核心 Direct3D 9 接口，无需额外的 D3DX 运行库。要成功创建设备，仍需显卡驱动提供对应的 HAL。[微软 DirectX 运行库说明](https://learn.microsoft.com/en-us/windows/win32/dxtecharts/directx-setup-for-game-developers#directx-runtime)
 
@@ -15,6 +15,10 @@ XP SP2 已随系统提供 DirectX 9.0c 核心组件。这个检测器只调用�
 `j19depth` 创建单采样 D16 和独立的颜色表面，先清屏，再用 XYZRHW 顶点绘制六层重叠矩形。绿色区域应遮住较远的蓝色。Alpha 为 127 的黄色层应完全消失，128 的青色层应通过但不写入深度，随后白色仍能盖住交叠区。裁剪范围外应保留底色。程序只读回颜色，按实际行距检查全部 4096 个 ARGB 值并报告首个出错坐标。屏幕坐标顶点本身不能证明硬件执行了顶点变换。
 
 `j19shader` 请求至少支持 vs_2_0 和 ps_2_0 的 HAL。它创建顶点声明和两段内置的 D3D 字节码。通过两次绘制改变独立的顶点矩阵和像素颜色常量，让相同的紫红色顶点分别生成左红和右蓝两个矩形。每个矩形宽 24、高 48，背景为 0xFF112233。读回全部 4096 个 ARGB，首个错误会记录坐标和数值。若驱动没有报告着色器能力，程序会明确跳过绘制并记录原因。
+
+`j19tex` 把 16 种 ARGB 组合写到 4×4 系统纹理，通过 [UpdateTexture](https://learn.microsoft.com/en-us/windows/win32/api/d3d9/nf-d3d9-idirect3ddevice9-updatetexture) 上传到默认池。用 `vs_2_0` 传递位置、颜色和纹理坐标，`ps_2_0` 执行点采样、DP3、MAD_SAT 和 LRP。按 [D3D9 的像素中心约定](https://learn.microsoft.com/en-us/windows/win32/direct3d9/directly-mapping-texels-to-pixels) 把边界放在 7.5 和 55.5，每个纹素应覆盖 12×12 个像素。逐一检查 2304 个着色结果和 1792 个背景像素，包括 Alpha。
+
+[纹理回放](../tests/test_texture_app.py)使用带额外行距的输入与读回表面，检查上传、清屏、绘制和复制的顺序。独立数值表用于核对像素和行末填充。测试还注入单个颜色或 Alpha 错误、异常行距及 API 失败，确认程序能拒绝错误结果。
 
 [着色器联调](../tests/test_shader_app.py)从 x86 EXE 捕获声明、程序、常量和顶点，经模拟运行库组装为 DP2。读取 x86 HAL 写入模拟命令环的批次，按 GGTT 找到状态和顶点。独立 CPU 模型完成顶点变换、像素运算、光栅化和复制，最后把读回图像交给 EXE 核对。尚未在 XP 实际运行库或 Valleyview GPU 运行。
 

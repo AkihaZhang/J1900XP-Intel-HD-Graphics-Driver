@@ -50,7 +50,7 @@ def run_vs(program, columns, vertices):
         g[dst]=tuple(reg)
     raise AssertionError('missing URB output')
 
-def run_ps(program, gradients, u, v, sampler=None):
+def run_ps(program, gradients, u, v, sampler=None, arithmetic=None):
     # One SIMD8 dispatch. Evaluate a0 + da1*u + da2*v independently
     # for each output register, then check the actual render message.
     g={2:u,3:v,4:gradients[:8],5:gradients[8:16]}
@@ -66,6 +66,13 @@ def run_ps(program, gradients, u, v, sampler=None):
             texels=[sampler(s,t) for s,t in zip(g[10],g[11])]
             for i,row in enumerate(zip(*texels)): g[16+i]=row
             continue
+        if pc==7 and sampler and arithmetic:
+            # Only the arithmetic region is variable. The sampler request
+            # and barycentric data above are decoded from the real program.
+            assert program[-16:]==bytes.fromhex('32006005a80f0020800f8d0000140388')
+            colors=list(zip(*(g[i] for i in range(12,16))))
+            texels=list(zip(*(g[i] for i in range(16,20))))
+            return arithmetic(program,texels,colors,True)
         if 7<=pc<=10 and sampler:
             channel=pc-7
             dst=124+channel

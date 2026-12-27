@@ -28,6 +28,7 @@ def reference():
     return image
 
 class ShaderApp(MockXP):
+    create_info=CREATE
     report_base='j19shader'
     verdict='hal_hwvp_shader20'
     samples=1
@@ -51,8 +52,8 @@ class ShaderApp(MockXP):
             if result: return result
             self.put(a[2]+196,0xfffe0101 if self.case=='old_vs' else 0xfffe0200,256,
                      0xffff0104 if self.case=='old_ps' else 0xffff0200)
-        elif name in CREATE:
-            handle,cmd,n=CREATE[name]
+        elif name in self.create_info:
+            handle,cmd,n=self.create_info[name]
             size=n*8 if handle==DECL else n*4
             data=self.uc.mem_read(a[0],size)
             if handle!=DECL: assert unpack_from('<I',data,size-4)[0]==0xffff
