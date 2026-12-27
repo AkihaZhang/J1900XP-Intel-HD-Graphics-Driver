@@ -65,9 +65,9 @@ class Model:
             self.render(p[1])
             self.events.append('draw')
             return
-        assert n in (10,12) and p[-4]==0x13004002
+        assert n in (10,12,14) and p[-4]==0x13004002
         unit=d.bpp
-        assert p[0]==((0x54000004 if n==10 else 0x54c00006)|(0x300000 if unit==4 else 0))
+        assert p[0]==(({10:0x54000004,12:0x54c00006,14:0x5cc20008}[n])|(0x300000 if unit==4 else 0))
         stride=p[1]&65535
         x,y=p[2]&65535,p[2]>>16
         width,height=(p[3]&65535)-x,(p[3]>>16)-y
@@ -83,11 +83,18 @@ class Model:
                 sx,sy=p[5]&65535,p[5]>>16
                 assert (sx+width)*unit<=p[6]
                 data=self.row(p[7]+(sy+i)*p[6]+sx*unit,width*unit,source=source)
+                if n==14:
+                    assert p[8]==p[9]
+                    mask=0xffff if unit==2 else 0xffffff
+                    old=self.row(p[4]+(y+i)*stride+x*unit,width*unit)
+                    for j in range(0,width*unit,unit):
+                        if int.from_bytes(data[j:j+unit],'little')&mask==p[8]:
+                            data[j:j+unit]=old[j:j+unit]
                 if source:
                     assert sx==sy==0
                     assert not any(self.row(p[7]+i*p[6]+width*unit,p[6]-width*unit,source=True))
             self.row(p[4]+(y+i)*stride+x*unit,width*unit,data)
-        self.events.append('fill' if n==10 else 'upload' if source else 'copy')
+        self.events.append('fill' if n==10 else 'key' if n==14 else 'upload' if source else 'copy')
 
     def render(self,cmd):
         # Only the single 64x64 indexed scene used below.

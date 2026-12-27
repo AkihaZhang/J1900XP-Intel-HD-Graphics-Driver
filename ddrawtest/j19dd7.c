@@ -6,7 +6,7 @@
 #include <ddraw.h>
 #include <stdarg.h>
 #define REPORT_BASE "j19dd7"
-#define REPORT_TITLE "J19DD7 v2 / XP SP2 or SP3 x86 / target 8086:0F31 / DirectDraw 7 hardware only"
+#define REPORT_TITLE "J19DD7 v3 / XP SP2 or SP3 x86 / target 8086:0F31 / DirectDraw 7 hardware only"
 #include "../d3dtest/diagnostic.h"
 
 typedef HRESULT (WINAPI *CreateDD)(GUID *,void **,REFIID,IUnknown *);
@@ -28,7 +28,7 @@ static BOOL blt(IDirectDrawSurface7 *dst, RECT *area, IDirectDrawSurface7 *src,
     return checked(flags?"Blt source key":src?"Blt video copy":"Blt color fill",hr);
 }
 
-static BOOL readback(IDirectDrawSurface7 *s, DWORD bpp, DWORD mask, DWORD fg, DWORD bg) {
+static BOOL readback(IDirectDrawSurface7 *s, DWORD bpp, DWORD mask, DWORD fg, DWORD bg, BOOL scale) {
     DDSURFACEDESC2 m;
     DWORD mismatches=0, start=GetTickCount();
     HRESULT hr;
@@ -49,6 +49,11 @@ static BOOL readback(IDirectDrawSurface7 *s, DWORD bpp, DWORD mask, DWORD fg, DW
                 DWORD v=p[0]|(p[1]<<8);
                 if (bpp==4) v|=(DWORD)p[2]<<16;
                 DWORD expected=x>=11 && x<43 && y>=9 && y<33 ? fg : bg;
+                if (scale) {
+                    BOOL inside=x>=8 && x<56 && y>=8 && y<56;
+                    BOOL green=x>=16 && x<48 && y>=16 && y<44;
+                    expected=green?fg:inside?(bpp==2?31u:255u):bg;
+                }
                 if ((v&mask)!=expected) mismatches++;
             }
         }
@@ -104,7 +109,7 @@ static int test(IDirectDraw7 *dd) {
     pass=blt(surface[0],NULL,NULL,NULL,key.dwColorSpaceLowValue,0) &&
          blt(surface[0],&src,NULL,NULL,fg,0) &&
          blt(surface[1],NULL,NULL,NULL,bg,0) && blt(surface[1],&dst,surface[0],&src,0,0) &&
-         readback(surface[1],bpp,fg|bg,fg,bg);
+         readback(surface[1],bpp,fg|bg,fg,bg,FALSE);
     line("  plain_copy=%s",pass?"PASS":"INCOMPLETE");
     if (pass && (hw.dwCaps&DDCAPS_COLORKEY) && (hw.dwCKeyCaps&DDCKEYCAPS_SRCBLT)) {
         /* Repeat over a larger area including a nonzero blue key border.
@@ -113,9 +118,23 @@ static int test(IDirectDraw7 *dd) {
         pass=checked("SetColorKey",IDirectDrawSurface7_SetColorKey(surface[0],DDCKEY_SRCBLT,&key)) &&
              blt(surface[1],NULL,NULL,NULL,bg,0) &&
              blt(surface[1],&to,surface[0],&from,0,DDBLT_KEYSRC) &&
-             readback(surface[1],bpp,fg|bg,fg,bg);
+             readback(surface[1],bpp,fg|bg,fg,bg,FALSE);
         line("  source_key=%s",pass?"PASS":"INCOMPLETE");
     } else line("  source_key=SKIPPED");
+    line("  fx_caps=0x%08lX",hw.dwFXCaps);
+    if (pass && (hw.dwCaps&DDCAPS_BLTSTRETCH) &&
+        (hw.dwFXCaps&(DDFXCAPS_BLTSTRETCHX|DDFXCAPS_BLTSTRETCHXN)) &&
+        (hw.dwFXCaps&(DDFXCAPS_BLTSTRETCHY|DDFXCAPS_BLTSTRETCHYN))) {
+        /* Plain Blt even with a key installed. The blue border must copy.
+         * Strict point-sampling test, including the untouched exterior. */
+        RECT inner={4,4,20,18},from={0,0,24,24},to={8,8,56,56};
+        pass=blt(surface[0],NULL,NULL,NULL,key.dwColorSpaceLowValue,0) &&
+             blt(surface[0],&inner,NULL,NULL,fg,0) &&
+             blt(surface[1],NULL,NULL,NULL,bg,0) &&
+             blt(surface[1],&to,surface[0],&from,0,0) &&
+             readback(surface[1],bpp,fg|bg,fg,bg,TRUE);
+        line("  stretch2x_point=%s",pass?"PASS":"INCOMPLETE");
+    } else line("  stretch2x_point=SKIPPED");
 done:
     for (unsigned i=0;i<2;i++) if (surface[i]) IDirectDrawSurface7_Release(surface[i]);
     line("  dd7_readback=%s target=%u suspect=%u",pass ? "PASS" : "INCOMPLETE",target,suspect_runtime);

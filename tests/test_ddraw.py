@@ -16,7 +16,7 @@ class DDTest(MockXP):
         self.buffers={}
         self.key=None
         self.encoder=Image('trace_dd.pe')
-        self.bpp=2 if case=='rgb565' else 4
+        self.bpp=2 if case in ('rgb565','stretch565') else 4
         for obj in [API,DEVICE,TARGET]:
             slots=({2:("Release",1),6:("CreateSurface",4),11:("GetCaps",3),
                     20:("Normal",3),27:("Id",3)} if obj==API else
@@ -57,6 +57,9 @@ class DDTest(MockXP):
             assert not a[1]
             self.put(a[0]+4,0x40 if self.case=="no_fill" else 0x4000040 if self.case=="no_key" else 0x4400040)
             self.put(a[0]+12,0x200)
+            if self.case.startswith('stretch'):
+                self.put(a[0]+4,0x4400240)
+                self.put(a[0]+16,0x8000 if self.case=='stretch_x' else 0x28000)
         elif name=="CreateSurface":
             assert struct.unpack('<IIII',self.uc.mem_read(a[0],16))==(124,7,64,64)
             assert self.uc.mem_read(a[0]+104,4)==struct.pack('<I',0x4040)
@@ -88,7 +91,17 @@ class DDTest(MockXP):
                 color=self.key if keyed else 0
                 assert a[1]==DEVICE and obj==TARGET and not a[4]
                 sx,sy,ex,ey=rect(a[2])
-                assert (ex-sx,ey-sy)==(r-l,b-t)
+                if (ex-sx,ey-sy)!=(r-l,b-t):
+                    assert self.case.startswith('stretch') and self.case!='stretch_x'
+                    assert not keyed and (l,t,r,b)==(8,8,56,56) and (sx,sy,ex,ey)==(0,0,24,24)
+                    if self.case=='stretch_fail': return 0x80004005
+                    if self.case=='stretch_busy': return BUSY
+                    for y in range(t,b):
+                        for x in range(l,r):
+                            self.buffers[obj][y*64+x]=self.buffers[a[1]][((y-t)//2)*64+(x-l)//2]
+                    if self.case=='stretch_border': self.buffers[obj][7*64+30]^=1
+                    if self.case=='stretch_inner': self.buffers[obj][23*64+43]^=1
+                    return 0
             else:
                 color,=struct.unpack('<I',self.uc.mem_read(a[4]+80,4))
             # Verify the generated packet from the actual Blt coordinates.
@@ -135,7 +148,8 @@ class DDTest(MockXP):
         else: raise AssertionError(name)
         return 0
 
-cases={'pass':0,'rgb565':0,'xp_sp2':0,'retry':0,'ivy':2,'wow64':2,'xp_sp1':2,
+cases={'stretch':0,'stretch565':0,'stretch_x':0,'stretch_busy':1,'stretch_fail':1,
+       'stretch_border':1,'stretch_inner':1,'pass':0,'rgb565':0,'xp_sp2':0,'retry':0,'ivy':2,'wow64':2,'xp_sp1':2,
        'no_key':0,'set_key':1,'key_busy':1,'key_opaque':1,'key_noop':1,
        'busy':1,'busylock':1,'no_fill':1,'alloc':1,'sysmem':1,'bad_pitch':1,
        'bad_pixel':1,'unlock':1,'no_hal':3,'no_dll':3}
@@ -149,6 +163,12 @@ with pefile.PE(str(BIN/'j19dd7.exe')) as pe:
         if status==0:
             assert 'dd7_readback=PASS' in log
             assert ('source_key=SKIPPED' if case=='no_key' else 'source_key=PASS') in log
+        if case in ('stretch','stretch565'):
+            assert 'stretch2x_point=PASS' in log and mock.calls.count('Unlock')==3
+        if case=='stretch_x': assert 'stretch2x_point=SKIPPED' in log and mock.calls.count('Lock')==2
+        if case in ('stretch_busy','stretch_fail','stretch_border','stretch_inner'):
+            assert 'stretch2x_point=INCOMPLETE' in log
+        if case in ('stretch_border','stretch_inner'): assert 'mismatches=1' in log
         if case=='key_opaque': assert 'mismatches=512' in log
         if case=='key_noop': assert 'mismatches=768' in log
         if case=='bad_pixel': assert 'mismatches=1' in log
@@ -223,3 +243,49 @@ with pefile.PE(str(BIN/'j19dd7.exe')) as pe:
         assert client.hal.stats()[:3]==(0,0,client.calls.count('Blt'))
         client.hal.close()
 print('PASS: x86 DD7 EXE -> modeled runtime -> x86 HAL -> CPU queue -> full readback (no GPU)')
+
+# Only the test runtime exposes synthetic per-axis stretch flags. The device
+# under test must still leave the global stretch capability disabled.
+from test_exchange import Model, Board
+from test_stretch import check_quad
+
+class StretchModel(Model):
+    def render(self,cmd):
+        d=self.d
+        base=cmd-4096
+        page=bytes(d.uc.mem_read(d.gpu(base,1),4096))
+        batch=d.get(d.gpu(cmd,1),251)
+        assert batch[11:13]==(0x61010008,base|0x111)
+        assert batch[-1]==0x05000000 and batch[-12:-10]==(4,6)
+        start=batch.index(0x78080003)-73
+        src=struct.unpack_from('<I',page,0x704)[0]
+        dst=struct.unpack_from('<I',page,0x44)[0]
+        assert d.gpu(src,3)==d.dma+d.off(0) and d.gpu(dst,3)==d.dma+d.off(1)
+        texels=self.row(src,64*64*4+64)
+        quad=check_quad((page,batch[start:start+92],base),(8,8,56,56),(0,0,24,24),64,64,texels)
+        for (x,y),(r,g,b,a) in quad.items():
+            assert a==1.
+            pixel=bytes((round(b*255),round(g*255),round(r*255),0))
+            self.row(dst+(y*64+x)*4,4,pixel)
+
+class RingDD(DriverDD):
+    def __init__(self,pe,case):
+        DDTest.__init__(self,pe,case)
+        self.hal=Board()
+        self.model=StretchModel(self.hal)
+    def d3d(self,name,obj,*a):
+        if name=='GetCaps':
+            assert not self.hal.get(INFO+84)[0]&0x200
+            self.put(a[0]+4,0x4400240,0,0x200,0x28000)
+            return 0
+        return super().d3d(name,obj,*a)
+
+with pefile.PE(str(BIN/'j19dd7.exe')) as pe:
+    client=RingDD(pe,'stretch')
+    client.uc.emu_start(client.entry,0,timeout=10000000,count=2000000)
+    assert client.exit_code==0 and not client.live and client.calls.count('Unlock')==3
+    assert b'stretch2x_point=PASS' in client.report and b'source_key=PASS' in client.report
+    assert client.model.events==['fill']*3+['copy','fill','key']+['fill']*3+['draw']
+    assert client.hal.stats()[:3]==(0,0,10)
+    client.hal.close()
+print('PASS: x86 DD7 EXE -> modeled runtime -> x86 HAL -> BCS/RCS CPU model, three readbacks (no GPU)')
