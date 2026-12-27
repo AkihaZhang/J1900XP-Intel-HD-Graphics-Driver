@@ -183,13 +183,19 @@ typedef struct j19_dp2_clear {
     j19_u32 planes,depth;      /* color=1, Z=2. Depth is binary32 bits. */
 } j19_dp2_clear;
 
-enum j19_dp2_kind { J19_DP2_DRAW = 1, J19_DP2_CLEAR = 2 };
+typedef struct j19_dp2_blt {
+    j19_u32 source,filter;
+    j19_dp2_rect from,to;
+} j19_dp2_blt;
+enum j19_dp2_kind { J19_DP2_DRAW = 1, J19_DP2_CLEAR = 2,
+                    J19_DP2_BLT = 3, J19_DP2_COLORFILL = 4 };
 typedef struct j19_dp2_event {
     j19_u32 kind, command_offset, target_handle;
     j19_dp2_depth depth;
     union {
         j19_dp2_draw draw;
         j19_dp2_clear clear;
+        j19_dp2_blt blt;
     } data;
 } j19_dp2_event;
 
@@ -224,8 +230,9 @@ int j19_dp2_decode_streams(j19_dp2_context *,const unsigned char *,j19_u32,
  * and height are private, verified allocation metadata. No GPU addresses.
  * A successful call can rebase target_handle to zero once the owner has
  * retained the final target. Each event names its own destination. */
+enum { J19_TARGET_RENDER=0, J19_TARGET_DEPTH, J19_TARGET_IMAGE };
 typedef struct j19_dp2_target {
-    j19_u32 handle, width, height, busy, is_depth;
+    j19_u32 handle, width, height, busy, role;
 } j19_dp2_target;
 typedef struct j19_dp2_resources {
     const j19_dp2_buffer *buffers;
@@ -249,7 +256,7 @@ typedef struct j19_dp2_payload {
 } j19_dp2_payload;
 typedef struct j19_dp2_group {
     j19_dp2_event first;
-    j19_u32 triangles; /* 0 for a clear */
+    j19_u32 triangles; /* 0 for a clear or transfer */
     j19_dp2_payload more[J19_GROUP_MAX-1];
 } j19_dp2_group;
 int j19_dp2_decode_groups(j19_dp2_context *,const unsigned char *,j19_u32,

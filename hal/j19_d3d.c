@@ -311,6 +311,33 @@ HRESULT j19_d3d_stretch(j19_device *d,j19_surface *dst,const j19_dd_rect *to,
     return finish(d,1,render_job(d,0,dst,src,NULL));
 }
 
+static HRESULT stage_blt(j19_context *c,unsigned i,j19_surface *dst)
+{
+    j19_device *d=adapter;
+    j19_render *r=d->render;
+    j19_dp2_group *group=r->groups+i;
+    j19_plan *plan=r->plan+i;
+    const j19_dp2_blt *b=&group->first.data.blt;
+    j19_surface *src=resource(c,b->source,DDSCAPS_TEXTURE|DDSCAPS_OFFSCREENPLAIN);
+    if (!src || src==dst) return DDERR_INVALIDOBJECT;
+    if (src->locked) return DDERR_SURFACEBUSY;
+    if (src->alpha!=dst->alpha) return DDERR_INVALIDPIXELFORMAT;
+    j19_dd_rect to={b->to.left,b->to.top,b->to.right,b->to.bottom};
+    j19_dd_rect from={b->from.left,b->from.top,b->from.right,b->from.bottom};
+    if (to.right-to.left==from.right-from.left && to.bottom-to.top==from.bottom-from.top) {
+        d->held|=1u<<(unsigned)(src-d->surfaces);
+        if (!j19_engine_blt(d->arena,&dst->image,&to,&src->image,&from,0,
+                            d->status,d->submitted+i+1,&plan->job)) return DDERR_INVALIDPARAMS;
+        return DD_OK;
+    }
+    /* Conversion replaces the decoded event. All parameters have already
+     * been copied, and the source and destination remain private leases. */
+    if (!j19_engine_stretch(group,&dst->image,&to,&src->image,&from,b->filter==2))
+        return DDERR_UNSUPPORTED;
+    plan->kind=J19_DP2_DRAW;
+    return render_job(d,i,dst,src,NULL);
+}
+
 static HRESULT stage(j19_context *c,unsigned n,unsigned *error)
 {
     j19_device *d=adapter;
@@ -324,8 +351,9 @@ static HRESULT stage(j19_context *c,unsigned n,unsigned *error)
         j19_dp2_group *group=r->groups+i;
         const j19_dp2_event *e=&group->first;
         j19_plan *plan=r->plan+i;
-        j19_surface *target=e->target_handle?
-            resource(c,e->target_handle,DDSCAPS_3DDEVICE):c->target;
+        unsigned usage=(e->kind==J19_DP2_BLT || e->kind==J19_DP2_COLORFILL)?
+            DDSCAPS_TEXTURE|DDSCAPS_OFFSCREENPLAIN:DDSCAPS_3DDEVICE;
+        j19_surface *target=e->target_handle?resource(c,e->target_handle,usage):c->target;
         *error=e->command_offset;
         if (!target) { hr=DDERR_INVALIDOBJECT; goto rollback; }
         if (target->locked) { hr=DDERR_SURFACEBUSY; goto rollback; }
@@ -352,7 +380,11 @@ static HRESULT stage(j19_context *c,unsigned n,unsigned *error)
             }
             hr=render_job(d,i,target,source,z);
             if (hr!=DD_OK) goto rollback;
-        } else if (e->kind==J19_DP2_CLEAR) {
+        } else if (e->kind==J19_DP2_BLT) {
+            hr=stage_blt(c,i,target);
+            if (hr!=DD_OK) goto rollback;
+        } else if (e->kind==J19_DP2_CLEAR || e->kind==J19_DP2_COLORFILL) {
+            plan->kind=J19_DP2_CLEAR;
             const j19_dp2_clear *v=&e->data.clear;
             j19_dd_rect a={v->rect.left,v->rect.top,v->rect.right,v->rect.bottom};
             if (!j19_engine_blt(d->arena,t,&a,NULL,NULL,v->argb,d->status,
@@ -382,15 +414,16 @@ static HRESULT decode(j19_context *c,const unsigned char *cmd,unsigned len,
         j19_surface *s=adapter->surfaces+i;
         if (!s->runtime_id || s->client!=c->client ||
             s->owner!=c->owner || j19_lookup(adapter,c->dd,s->local)!=s) continue;
-        if (s->caps&(DDSCAPS_3DDEVICE|DDSCAPS_ZBUFFER)) {
+        if (!s->buffer_kind) {
             j19_dp2_target *t=r->targets+list.target_count++;
             t->handle=s->runtime_id;
             t->width=s->image.width;
             t->height=s->image.height;
             t->busy=s->locked;
-            t->is_depth=!!(s->caps&DDSCAPS_ZBUFFER);
+            t->role=(s->caps&DDSCAPS_ZBUFFER)?J19_TARGET_DEPTH:
+                (s->caps&DDSCAPS_3DDEVICE)?J19_TARGET_RENDER:J19_TARGET_IMAGE;
+            continue;
         }
-        if (!s->buffer_kind) continue;
         j19_dp2_buffer *v=r->views+list.buffer_count++;
         v->kind=s->buffer_kind;
         v->handle=s->runtime_id;

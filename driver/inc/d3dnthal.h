@@ -81,3 +81,16 @@ typedef struct {
     DDNT_GETDRIVERINFO2DATA gdi2;
     DWORD dwDXVersion, dwReserved;
 } DDNT_DXVERSION;
+/* Wire format checks only. DP2 input may be unaligned. */
+typedef struct {
+    DWORD dwSource;
+    RECTL rSource;
+    DWORD dwSourceMipLevel,dwDest;
+    RECTL rDest;
+    DWORD dwDestMipLevel,Flags;
+} D3DNTHAL_DP2BLT;
+typedef struct {
+    DWORD dwSurface;
+    RECTL rRect;
+    DWORD Color;
+} D3DNTHAL_DP2COLORFILL;

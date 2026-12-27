@@ -148,6 +148,46 @@ static void destinations(void)
     CHECK(run(cmds,sizeof cmds,0x42,2)==J19_DP2_ARGUMENT);
     resources=NULL;
 }
+static void blits(void)
+{
+    j19_dp2_target targets[]={{7,17,19,0,J19_TARGET_RENDER},{8,44,9,0,J19_TARGET_IMAGE},
+                              {9,17,19,0,J19_TARGET_DEPTH}};
+    j19_dp2_resources table={views,2,targets,3};
+    U cmds[]={OP(82,2),8,4,3,44,9,0x40808000, 7,0,0,17,19,0xffffffff,
+              OP(81,1),8,1,2,33,8,0,7,2,5,17,19,0,1};
+    resources=&table;
+    CHECK(!j19_dp2_init(&ctx,64,64));
+    j19_dp2_context initial=ctx;
+    for (U n=1;n<sizeof cmds;n++) {
+        int rc=run(cmds,n,0x42,3);
+        CHECK(rc==(n==52?0:J19_DP2_TRUNCATED));
+    }
+    CHECK(!run(cmds,sizeof cmds,0x42,3) && written==3);
+    CHECK(!memcmp(&initial,&ctx,sizeof ctx));
+    CHECK(out[0].kind==J19_DP2_COLORFILL && out[0].target_handle==8 &&
+          out[0].data.clear.argb==0x40808000 && out[0].data.clear.rect.right==44);
+    CHECK(out[2].kind==J19_DP2_BLT && out[2].command_offset==52 && out[2].target_handle==7);
+    CHECK(out[2].data.blt.source==8 && out[2].data.blt.from.top==2 && out[2].data.blt.to.left==2);
+    CHECK(run(cmds,sizeof cmds,0x42,2)==J19_DP2_CAPACITY && at==52);
+    for (U i=0;i<sizeof cmds/4;i++) {
+        U saved=cmds[i];
+        cmds[i]=UINT_MAX;
+        int rc=run(cmds,sizeof cmds,0x42,3);
+        CHECK((i==6 || i==12)?!rc:rc!=0);
+        cmds[i]=saved;
+    }
+    cmds[14]=9;
+    CHECK(run(cmds,sizeof cmds,0x42,3)==J19_DP2_NO_TARGET && at==52);
+    cmds[14]=8;
+    targets[1].busy=1;
+    CHECK(run(cmds,sizeof cmds,0x42,3)==J19_DP2_BUFFER_BUSY && !at);
+    targets[1].busy=0;
+    U illegal[]={OP(85,1),0,8};
+    CHECK(run(illegal,sizeof illegal,0x42,1)==J19_DP2_NO_TARGET);
+    illegal[0]=OP(86,1); illegal[1]=8;
+    CHECK(run(illegal,8,0x42,1)==J19_DP2_NO_TARGET);
+    resources=NULL;
+}
 int main(void)
 {
     for (U size=2;size<=4;size+=2) for (U type=4;type<=6;type++) {
@@ -160,6 +200,7 @@ int main(void)
     }
     signed_limits();
     destinations();
-    printf("PASS: %u guarded DP2 resource decodes, 16/32-bit indices, signed bases and target switches\n",checks);
+    blits();
+    printf("PASS: %u guarded DP2 resource decodes, 16/32-bit indices, signed bases, targets and transfers\n",checks);
     return 0;
 }

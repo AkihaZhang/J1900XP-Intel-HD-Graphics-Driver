@@ -71,6 +71,9 @@ class D3D(Hal):
         job=self.control(8,i)
         engine,addr,seq,epoch,n=self.get(job,5)
         assert epoch==1 and seq
+        if self.get(ptr)[0]==3:
+            assert engine==2 and n==12 and self.get(job+52,4)==(0x13004002,addr|4,seq,epoch)
+            return self.get(job+20,8)
         if self.get(ptr)[0]==2:
             assert engine==2 and n==10 and self.get(job+44,4)==(0x13004002,addr|4,seq,epoch)
             return self.get(job+20,6)

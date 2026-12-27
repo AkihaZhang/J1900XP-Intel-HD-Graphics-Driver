@@ -8,7 +8,7 @@ enum {
     INDEXED = 3, RS = 8, TRI = 18, STRIP = 19, ISTRIP = 20, FAN = 21, IFAN = 22, TSS = 25, INDEXED2 = 26,
     VIEWPORT = 28, SETTRANSFORM = 36, CLEAR = 42, SET_VS = 47, STREAM = 49, STREAM_UM = 50, SET_INDICES = 51,
     DRAW = 52, DRAW_INDEXED = 53, SET_PS = 56, DRAW2 = 59, DRAW_INDEXED2 = 60,
-    SET_RT = 41, SCISSOR = 79, STREAM2 = 80, SET_RT2 = 85, SET_DS = 86
+    SET_RT = 41, SCISSOR = 79, STREAM2 = 80, BLT = 81, COLORFILL = 82, SET_RT2 = 85, SET_DS = 86
 };
 enum { PT_LIST = 4, PT_STRIP = 5, PT_FAN = 6 };
 enum { TARGET = 1, ZBUFFER = 2, COMPUTERECTS = 8 };
@@ -278,6 +278,71 @@ static int set_transform(j19_dp2_transforms *s, const B *p)
     return J19_DP2_OK;
 }
 
+static j19_dp2_event *single(sink *dst)
+{
+    j19_dp2_event *event;
+    if (dst->events==2) {
+        j19_dp2_group *g=(j19_dp2_group *)dst->out+dst->used;
+        g->triangles=0;
+        event=&g->first;
+    } else event=(j19_dp2_event *)dst->out+dst->used;
+    zero_bytes(event,sizeof *event);
+    return event;
+}
+
+static int window(const sink *dst,U handle,const B *rect,j19_dp2_rect *out)
+{
+    for (U i=0;i<dst->target_count;i++) {
+        const j19_dp2_target *t=dst->targets+i;
+        if (t->handle!=handle || t->role==J19_TARGET_DEPTH) continue;
+        if (t->busy) return J19_DP2_BUFFER_BUSY;
+        *out=(j19_dp2_rect){dword(rect),dword(rect+4),dword(rect+8),dword(rect+12)};
+        /* Width/height were validated below INT_MAX. A negative LONG
+         * cannot pass these unsigned half-open bounds checks. */
+        if (out->left>=out->right || out->top>=out->bottom ||
+            out->right>t->width || out->bottom>t->height) return J19_DP2_BAD_STATE;
+        return J19_DP2_OK;
+    }
+    return J19_DP2_NO_TARGET;
+}
+
+/* Explicit handles, independent of the current RT, viewport and scissor.
+ * Only single-level video-memory surfaces are eligible here. */
+static int transfer(sink *dst,U op,U pos,const B *p)
+{
+    U fill=op==COLORFILL;
+    U target=dword(p+(fill?0:24)),source=0,filter=0;
+    j19_dp2_rect to,from;
+    int rc=window(dst,target,p+(fill?4:28),&to);
+    if (rc!=J19_DP2_OK) return rc;
+    if (!fill) {
+        source=dword(p);
+        filter=dword(p+48);
+        if (dword(p+20) || dword(p+44) || filter>2 || source==target)
+            return J19_DP2_UNSUPPORTED;
+        rc=window(dst,source,p+4,&from);
+        if (rc!=J19_DP2_OK) return rc;
+    }
+    if (dst->used==dst->capacity) return J19_DP2_CAPACITY;
+    if (dst->out) {
+        j19_dp2_event *e=single(dst);
+        e->target_handle=target;
+        e->command_offset=pos;
+        if (fill) {
+            e->kind=J19_DP2_COLORFILL;
+            e->data.clear.argb=dword(p+20);
+            e->data.clear.rect=to;
+            e->data.clear.planes=TARGET;
+        } else {
+            e->kind=J19_DP2_BLT;
+            e->data.blt=(j19_dp2_blt){source,filter,from,to};
+        }
+    }
+    ++dst->used;
+    dst->fill=0;
+    return J19_DP2_OK;
+}
+
 /* RECT fields are signed LONGs. Biasing their sign bit gives unsigned order
  * without implementation-defined casts. No signed-coordinate arithmetic. */
 static int clear_rects(sink *dst, const j19_dp2_context *ctx, U pos,
@@ -320,13 +385,7 @@ static int clear_rects(sink *dst, const j19_dp2_context *ctx, U pos,
         if (!j19_scissor_clip(&r,&ctx->extra)) continue;
         if (dst->used == dst->capacity) return J19_DP2_CAPACITY;
         if (dst->out) {
-            j19_dp2_event *event;
-            if (dst->events==2) {
-                j19_dp2_group *g=(j19_dp2_group *)dst->out+dst->used;
-                g->triangles=0;
-                event=&g->first;
-            } else event=(j19_dp2_event *)dst->out+dst->used;
-            zero_bytes(event, sizeof *event);
+            j19_dp2_event *event=single(dst);
             event->kind = J19_DP2_CLEAR;
             event->command_offset = pos;
             event->target_handle = ctx->target_handle;
@@ -548,7 +607,7 @@ static int change_depth(j19_dp2_context *ctx,const sink *dst,U handle)
     }
     for (U i=0;i<dst->target_count;i++) {
         const j19_dp2_target *t=dst->targets+i;
-        if (!t->is_depth || t->handle!=handle) continue;
+        if (t->role!=J19_TARGET_DEPTH || t->handle!=handle) continue;
         if (t->busy) return J19_DP2_BUFFER_BUSY;
         ctx->depth=(j19_dp2_depth){J19_Z_HANDLE,handle};
         return J19_DP2_OK;
@@ -562,7 +621,7 @@ static int change_target(j19_dp2_context *ctx,const sink *dst,U op,const B *p)
     U handle=dword(p+(op==SET_RT?0:4));
     for (U i=0;i<dst->target_count;i++) {
         const j19_dp2_target *t=dst->targets+i;
-        if (t->is_depth || t->handle!=handle) continue;
+        if (t->role!=J19_TARGET_RENDER || t->handle!=handle) continue;
         if (t->busy) return J19_DP2_BUFFER_BUSY;
         ctx->target_handle=handle;
         ctx->width=ctx->viewport.right=t->width;
@@ -589,6 +648,16 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
         count = word(c + at + 2); /* bReserved is explicitly ignored. */
         at += 4;
         if (!count && op != CLEAR) return J19_DP2_BAD_COUNT;
+        if (op==BLT || op==COLORFILL) {
+            U size=op==BLT?52:24;
+            if (!dst->events) return J19_DP2_UNSUPPORTED;
+            if (count>(n-at)/size) return J19_DP2_TRUNCATED;
+            for (i=0;i<count;i++,at+=size) {
+                rc=transfer(dst,op,*offset,c+at);
+                if (rc!=J19_DP2_OK) return rc;
+            }
+            continue;
+        }
         if (op==SET_RT || op==SET_RT2 || op==SET_DS) {
             U size=op==SET_DS?4:8;
             if (!dst->events) return J19_DP2_UNSUPPORTED;
@@ -814,7 +883,7 @@ static int decode(j19_dp2_context *ctx, U events, const B *commands, U command_b
         return J19_DP2_ARGUMENT;
     for (U i=0;i<dst.target_count;i++) {
         const j19_dp2_target *t=dst.targets+i;
-        if (!t->handle || !t->width || !t->height || ((t->width|t->height)&SIGN) || t->is_depth>1)
+        if (!t->handle || !t->width || !t->height || ((t->width|t->height)&SIGN) || t->role>J19_TARGET_IMAGE)
             return J19_DP2_ARGUMENT;
         for (U j=0;j<i;j++) if (dst.targets[j].handle==t->handle) return J19_DP2_ARGUMENT;
         for (U j=0;j<buffer_count;j++) if (buffers[j].handle==t->handle) return J19_DP2_ARGUMENT;
@@ -826,14 +895,14 @@ static int decode(j19_dp2_context *ctx, U events, const B *commands, U command_b
     if (ctx->target_handle) {
         U i=0;
         while (i<dst.target_count && dst.targets[i].handle!=ctx->target_handle) i++;
-        if (i==dst.target_count || dst.targets[i].is_depth || dst.targets[i].width!=ctx->width ||
+        if (i==dst.target_count || dst.targets[i].role!=J19_TARGET_RENDER || dst.targets[i].width!=ctx->width ||
             dst.targets[i].height!=ctx->height) return J19_DP2_NO_TARGET;
         if (dst.targets[i].busy) return J19_DP2_BUFFER_BUSY;
     }
     if (ctx->depth.kind==J19_Z_HANDLE) {
         U i=0;
         while (i<dst.target_count && dst.targets[i].handle!=ctx->depth.handle) i++;
-        if (i==dst.target_count || !dst.targets[i].is_depth) return J19_DP2_NO_TARGET;
+        if (i==dst.target_count || dst.targets[i].role!=J19_TARGET_DEPTH) return J19_DP2_NO_TARGET;
         if (dst.targets[i].busy) return J19_DP2_BUFFER_BUSY;
     }
     stride=j19_fvf_stride(fvf);

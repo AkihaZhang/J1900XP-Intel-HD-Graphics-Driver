@@ -81,3 +81,13 @@ cc -std=c11 -pedantic -Wall -Wextra -Werror -O2 j19_dp2.c test_dp2.c -o test_dp2
 | XYZRHW + DIFFUSE + TEX1 | 24 | 384 |
 
 每组生成一条顺序 TRILIST。程序只打包和提交驱动创建的副本，用户缓冲释放后仍可独立核对。没有测量实际帧率。
+
+## Direct3D 9 表面操作
+
+[DP2COLORFILL](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2colorfill) 的操作码为 82，每条记录 24 字节。独立的目标句柄和矩形用于填充 32 位颜色表面，保留当前视口、裁剪、深度、纹理和渲染目标绑定。
+
+[DP2BLT](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2blt) 的操作码为 81，每条 52 字节。只接受不同的同格式表面、零级 MIP 和完整落在各自表面内的非空矩形。相同尺寸走 BCS。尺寸不同时，过滤值 0 和 1 采用点采样，2 使用线性过滤。由于采样器钳位于整张纹理边缘，线性缩放目前只接受完整源图，避免混入矩形以外的纹素。缩放限制与 [DirectDraw 路径](../hal/README.md)一致。
+
+图像、可绑定渲染目标、深度表面和缓冲句柄分开验证。每个操作数需要属于同一个 DirectDraw 客户端与进程。所有用到的表面持有到最后一次完成。两个命令都不接收任意地址。系统内存上传的 [DP2SURFACEBLT](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2surfaceblt) 另有约定，当前未实现。
+
+[测试](../tests/test_transfer.py)将两次填充、纹理缩放、等尺寸复制、清屏与三角形绘制排在同一次调用中，交叉检查提交次序、表面地址和完成条件。宿主 C 测试逐字节截断多记录输入，检查错误位置、容量和失败回退。
