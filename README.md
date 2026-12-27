@@ -1,19 +1,22 @@
 # J1900XP · Intel HD Graphics 核显驱动
 
-[0.2.0 实验预览](https://github.com/AkihaZhang/J1900XP-Intel-HD-Graphics-Driver/releases/tag/v0.2.0-alpha.1) · [HP t628 测试清单](docs/HP-t628.md) · [离线构建检查](https://github.com/AkihaZhang/J1900XP-Intel-HD-Graphics-Driver/actions/workflows/check.yml)
+[0.3.0 实验预览](https://github.com/AkihaZhang/J1900XP-Intel-HD-Graphics-Driver/releases/tag/v0.3.0-alpha.1) · [HP t628 测试清单](docs/HP-t628.md) · [离线构建检查](https://github.com/AkihaZhang/J1900XP-Intel-HD-Graphics-Driver/actions/workflows/check.yml)
 
-目标是让 J1900 在 Windows XP SP2/SP3 32 位下使用原生 DirectDraw 和 Direct3D 9 硬件加速运行游戏。当前可安装驱动仅启用单屏 GDI 显示。**DirectDraw 和 Direct3D 回调已进入显示 DLL，真实 GPU 后端尚未接通。**已交叉编译并通过离线测试，未在真实 XP、J1900、实体显示器上验证。1080p 仅是测试数据中的一种分辨率。
+目标是让 J1900 在 Windows XP SP2/SP3 32 位下使用原生 DirectDraw 和 Direct3D 9 硬件加速运行游戏。当前可安装驱动仅启用单屏 GDI 显示。**DirectDraw 和 Direct3D 回调已进入显示 DLL，真实 GPU 后端尚未接通。** 已交叉编译并通过离线测试，未在真实 XP、J1900、实体显示器上验证。1080p 仅是测试数据中的一种分辨率。
 
 **建议从检测工具包开始。** 安装驱动前先检查设备 ID 和显卡 BIOS 模式。HP t628 是计划测试的机型，目前没有已验证的主板。未签名的内核驱动可能导致黑屏、蓝屏或无法启动。
 
-## main 开发进度
+## 0.3.0 实验预览
 
-[开发存档与接续入口](docs/PROGRESS.md)记录了 HAL、顶点及索引缓冲、单纹理、渲染目标切换、透明色复制和命令环验证的进度。新增的 `j19scene.exe` 通过 D3D9 请求索引纹理绘制和像素读回。`j19depth.exe` 检查六层遮挡、Alpha 比较和裁剪。所有加速路径目前只在模拟环境核对。下方 0.2.0 说明对应旧预览包。
+| 下载 | 内容 |
+|---|---|
+| [独立检测包](https://github.com/AkihaZhang/J1900XP-Intel-HD-Graphics-Driver/releases/download/v0.3.0-alpha.1/J1900XP-0.3.0-diagnostics.zip) | 5 个 XP 检测程序、DOS 固件查询和开发机预检脚本，可直接测试当前驱动 |
+| [开发包](https://github.com/AkihaZhang/J1900XP-Intel-HD-Graphics-Driver/releases/download/v0.3.0-alpha.1/J1900XP-0.3.0-XP-SP2-SP3-x86-dev.zip) | 完整源码、构建记录、检测包内容与单独存放的实验性 GDI 驱动 |
 
-## 0.2.0 预览包
-
-- 新增 RGB565 桌面模式、CPU 矩形填充和重叠复制。固件预检会区分 RGB565、XRGB8888 及异常掩码。
-- 增加 DirectDraw 7 离屏读回工具、显存区间分配和页表计划、二维队列模拟、带状态的 XP DP2 解码和 Gen7 渲染目标编码。所有 GPU 命令仍在离线模块中。
+- [DirectDraw 回调](hal/README.md)新增离屏表面、锁定和解锁、普通与色键复制、异步忙状态以及有条件的 32 位缩放。
+- [D3D9 命令](dp2/README.md)支持部分顶点和索引缓冲操作、单纹理、目标切换、Alpha 比较、裁剪、D16 深度、颜色填充与过滤复制。仅在离线回放中验证。
+- [诊断工具](d3dtest/README.md)新增 `j19scene.exe` 和 `j19depth.exe`。前者请求索引纹理绘制，后者用六层矩形检查遮挡和写入，读回全部 4096 个 ARGB 像素。
+- [开发存档](docs/PROGRESS.md)记录阶段成果、证据和限制。所有加速操作均需真实设备验证。
 - [Ivy Bridge 魔改驱动线索与技术对照](docs/IVB-VLV.md)记录了原帖后续、两个 Intel 官方包的实测差别以及继续开发 Valleyview 原生实现的理由。
 - [XP 导入与转发检查](compat/README.md)使用 SP2、SP3 服务包的真实导出表建立基线，后续构建遇到未经检查的新依赖会失败。
 
@@ -31,11 +34,13 @@
 | `probe/` | XP 硬件清单，记录主板、BIOS、PCI ID、驱动和显示模式 | PCI 与 EDID 解析器使用合成数据测试 |
 | `vbecheck/` | FreeDOS 实模式视频 BIOS 查询，独立于 XP | COM 文件在模拟 BIOS/DOS 下运行 |
 | `d3dtest/` | 只申请 HAL 和硬件顶点处理的 D3D9 测试程序 | EXE 在模拟 Win32 和 D3D9 下运行，不能证明 GPU 执行 |
-| `ddrawtest/`、`ddraw/` | 硬件接口请求、两块视频表面填充与复制、逐像素读回 | x86 EXE、模拟 DD7 回调和离线 BLT 计划，未注册 DirectDraw HAL |
+| `ddrawtest/`、`ddraw/` | 硬件接口请求、两块视频表面填充与复制、逐像素读回 | x86 EXE、模拟 DD7 运行库、x86 HAL 和 CPU 命令模型 |
 | `gtt/`、`gen7/`、`submit/` | GGTT 分配与页表计划、二维命令、环形队列与超时恢复 | 受控地址、模拟提交与 CPU 像素模型 |
 | `preflight/` | 在开发机核对 XP 与 FreeDOS 两份报告 | 使用合成 PCI 数据和模拟固件下的 DOS 真实输出 |
 | `dp2/`、`gen7draw/` | 解析 XP DP2 命令，编码顶点缓冲、布局、三角形、视口和渲染目标片段 | 已链接到显示 DLL，执行仅在离线模型验证 |
-| `tests/` | x86 二进制模拟、来自测试程序的顶点和离线编码器联调 | 驱动测试和 3D 测试分开运行，没有真实的 XP 图形栈 |
+| [hal/](hal/README.md) | XPDM 回调表、资源、句柄和上下文 | 驱动已链接，安装版未接入实际设备 |
+| [gen7pipe/](gen7pipe/README.md)、[engine/](engine/README.md) | EU 程序、RCS 渲染批次和 BCS 复制命令 | 通过离线状态和顺序检查，硬件未执行 |
+| `tests/` | x86 二进制模拟、来自测试程序的顶点和离线编码器联调 | 模拟运行库连接 EXE 和 HAL，缺少真实 XP 图形栈 |
 
 ### 驱动会做什么
 
@@ -46,7 +51,7 @@
 
 ## 取得设备后
 
-**先采集，再决定是否加载驱动。** 参考[独立工具说明](docs/TOOLS.txt)。在 XP 正常启动且使用原有驱动时运行 `j19probe.exe`、`j19dd7.exe`、`j19d3d.exe`，记录实际视频接口。确有需要时，在 FreeDOS 实模式下运行 `J19VBE.COM`。如未找到匹配硬件、可用 VBE 线性模式或可恢复的测试环境，请不要强制安装。诊断程序不依赖本驱动。通用虚拟显卡无法验证真实 0F31 寄存器。
+**先采集，再决定是否加载驱动。** 参考[独立工具说明](docs/TOOLS.txt)。在 XP 正常启动且使用原有驱动时运行 `j19probe.exe`、`j19dd7.exe`、`j19d3d.exe`、`j19scene.exe` 和 `j19depth.exe`，记录实际视频接口。确有需要时，在 FreeDOS 实模式下运行 `J19VBE.COM`。如未找到匹配硬件、可用 VBE 线性模式或可恢复的测试环境，请不要强制安装。诊断程序不依赖本驱动。通用虚拟显卡无法验证真实 0F31 寄存器。
 
 本包中的驱动未签名，也未通过微软认证。仅用于可还原的离线测试机。先保留能启动的原系统整盘镜像、原驱动和恢复介质，确认有办法在黑屏时还原系统。只接一台显示器，首次测试期间避免待机、休眠和拔插。若以后准备真机测试，使用设备管理器的“更新驱动程序”及“从磁盘安装”，选取实验目录中的 `j19.inf`。选择前核对硬件 ID，不修改 INF 绕过匹配，不将实验文件覆盖到系统 VGA 驱动。安装后先确认设备状态、默认桌面与重启，再逐项切换实测可用的模式。异常时从 F8 安全模式回滚或卸载实验驱动，无法进入系统时还原镜像。回滚并非一定成功。
 
@@ -63,9 +68,11 @@ python3 -m venv .venv
 
 `verify.py` 依次构建并检查 SP2 与 SP3。需要单次构建时，先执行 `XP_SP=2 .venv/bin/python build.py` 或 `XP_SP=3 .venv/bin/python build.py`，再执行 `.venv/bin/python check.py`。
 
-`build/` 中的 j19mp.sys、j19disp.dll、j19.inf 构成一组。j19probe.exe、j19dd7.exe、j19d3d.exe、j19scene.exe、j19depth.exe、j19vbe.com 是独立工具。`trace.pe` 与 `trace_dd.pe` 是测试专用函数容器，不能安装或直接运行。构建脚本校验 x86 目标、子系统版本、校验和、导入库和重定位信息。驱动通过 LLVM-MinGW 的 DDK 头文件和导入库构建，未使用微软原版 XP DDK、Verifier 或 WHQL 工具做验证。GDI 编译使用的两个前置声明头只适用于未启用 DirectDraw 的构建。
+`build/` 中的 j19mp.sys、j19disp.dll、j19.inf 构成一组。j19probe.exe、j19dd7.exe、j19d3d.exe、j19scene.exe、j19depth.exe、j19vbe.com 是独立工具。`trace.pe`、`trace_dd.pe` 与 `hal.pe` 是测试专用函数容器，不能安装或直接运行。构建脚本校验 x86 目标、子系统版本、校验和、导入库和重定位信息。驱动通过 LLVM-MinGW 的 DDK 头文件和导入库构建，未使用微软原版 XP DDK、Verifier 或 WHQL 工具做验证。项目自带的 NT 图形接口头仅覆盖当前用到的声明。`hal/abi.c` 对关键大小和偏移做编译期检查。
 
 `check.py` 运行 C 单元测试和 Unicorn 模拟。设置 `CC` 与 `CHECK_CFLAGS` 可为宿主 C 测试启用 ASan 和 UBSan。它们不检查 Windows 内核。测试中的 BIOS、PCI 资源、MMIO、GDI 和 D3D 接口为构造数据。`tests/test_trace.py` 读取 x86 诊断程序的绘图参数，按一种可能的格式构造 DP2，分配并固定模拟 GPU 区间、生成页表计划，用模拟二维队列执行清屏，再根据渲染目标、视口和顶点数据用 CPU 参考算法画三角形。这条链用于定位格式错误，未连接 XP 真实运行库或 GPU。
+
+在干净的 Git 工作树中执行 `.venv/bin/python package.py`。脚本从 HEAD 导出已提交源码，重新执行两次构建与离线检查，再将两个 ZIP 写入 `outputs/`。安装包和检测包都附有 SHA256SUMS.txt。若仅使用解压后的无 Git 源码，请直接执行 `verify.py`。
 
 ## 距离原生 D3D9 还缺哪些工作
 

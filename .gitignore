@@ -10,6 +10,7 @@ __pycache__/
 *.dll
 *.lib
 *.zip
+*.zip.part
 *.log
 .DS_Store
 j19probe*.txt

@@ -1,5 +1,6 @@
 """One-command checks for a freshly built source tree. Never loads the driver."""
 from pathlib import Path
+from artifacts import FILES, VERSION
 import os, sys, subprocess, shlex, hashlib
 
 if not __debug__:
@@ -52,7 +53,9 @@ assert not any(line.strip() and not line.startswith(';') for line in
 assert inf.count('PCI')==1 and r'PCI\VEN_8086&DEV_0F31' in inf
 assert 'j19mp.sys=1' in inf and 'j19disp.dll=1' in inf and 'InstalledDisplayDrivers,0x00010000,j19disp' in inf
 assert Path('build/j19vbe.com').read_bytes()==Path('vbecheck/j19vbe.com').read_bytes()
-for name in ['j19mp.sys','j19disp.dll','j19.inf','j19probe.exe','j19d3d.exe','j19scene.exe','j19depth.exe','j19dd7.exe','j19vbe.com']:
+assert [line.split(',')[-1] for line in inf.splitlines() if line.startswith('DriverVer=')]==[
+    '.'.join(map(str, VERSION))]
+for name in FILES:
     data=(Path('build')/name).read_bytes()
     print('%s  %s'%(hashlib.sha256(data).hexdigest(),name))
 print('PASS. All checks offline. No XP kernel, firmware, real monitor or GPU tested.')

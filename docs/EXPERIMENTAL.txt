@@ -1,0 +1,20 @@
+J1900XP Intel HD Graphics Driver 0.3.0-alpha.1
+Windows XP SP2 / SP3 x86   PCI VEN_8086 & DEV_0F31
+
+先检测，保留原系统
+
+未签名的实验驱动仅启用 GDI 显示，可能黑屏、蓝屏或无法启动。
+尚未在 J1900 或真实 Windows XP 上运行。此包没有可用的 GPU 硬件加速。
+请先保留原驱动并准备独立测试盘和可启动的恢复介质。
+
+1. 先查看 tools/READ-ME.txt。诊断程序可以在当前显示驱动下单独使用。
+2. 保存主板、固件、接口、设备 ID 及各项测试报告。报告不自动上传。
+3. 仅在具备还原条件且硬件匹配的实验机上考虑测试 experimental-gdi。
+   先阅读 src/docs/HP-t628.md 及 src/README.md，确认可用的传统 VBE 固件和模式。
+   不在主力系统上试装。不要替换系统 VGA 文件，也不要修改 INF 强制匹配。
+4. src 包含源码与离线测试。checks.txt 和 SHA256SUMS.txt 记录构建检查及文件摘要。
+
+The unsigned display driver enables experimental GDI only. It may leave the
+test PC unbootable or without video. Use a recoverable spare installation.
+The DirectDraw and Direct3D 9 paths have only been exercised in offline tests.
+No GPU or game results are claimed. The diagnostic tools run independently.

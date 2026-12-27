@@ -4,6 +4,7 @@ import os, sys
 import subprocess
 import pefile
 from compat.kernel import audit
+from artifacts import VERSION
 
 if not __debug__:
     sys.exit("Use Python without -O so PE validation runs.")
@@ -40,6 +41,11 @@ def finish(file, native):
     assert opt.AddressOfEntryPoint and (opt.Subsystem==1)==native
     if native:
         assert p.DIRECTORY_ENTRY_BASERELOC and p.VS_FIXEDFILEINFO
+        fixed = p.VS_FIXEDFILEINFO[0]
+        ms,ls=VERSION[0]<<16|VERSION[1],VERSION[2]<<16|VERSION[3]
+        assert fixed.FileVersionMS==fixed.ProductVersionMS==ms
+        assert fixed.FileVersionLS==fixed.ProductVersionLS==ls
+        assert fixed.FileFlags&2  # VS_FF_PRERELEASE
     if file.name == 'j19disp.dll':
         exports = {sym.name: sym.address for sym in p.DIRECTORY_ENTRY_EXPORT.symbols}
         assert exports.get(b'DrvEnableDriver') == opt.AddressOfEntryPoint
