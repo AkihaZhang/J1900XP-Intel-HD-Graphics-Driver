@@ -77,6 +77,10 @@ static const unsigned modulate_rgb_ps[] = {
     0x00600001u, 0x2fe003bdu, 0x008d0260u, 0x00000000u,
     0x05600032u, 0x20000fa8u, 0x008d0f80u, 0x88031400u,
 };
+/* ps_imm.asm sha256 4594ae0410e40a4d337e7569842c93de92e4314e08ef3aa84860afd7875b08b8 */
+static const unsigned ps_imm[] = {
+    0x00600001u, 0x280073fdu, 0x00000000u, 0x3f800000u,
+};
 /* ps_alu.asm sha256 df6e2890902b3397a91d545e505078b48566c647313902d50455ca685702ee8f */
 static const unsigned ps_alu[] = {
     0x00600001u, 0x228003bdu, 0x008d0200u, 0x00000000u,

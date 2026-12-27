@@ -18,3 +18,4 @@ _Static_assert(D3DSIO_MOV==1 && D3DSIO_ADD==2 && D3DSIO_SUB==3 && D3DSIO_MUL==5 
     D3DSP_NOSWIZZLE==0xe40000, "pixel arithmetic");
 _Static_assert(D3DSPR_TEMP==0 && D3DSPR_INPUT==1 && D3DSPR_TEXTURE==3 &&
     D3DSPR_COLOROUT==8 && D3DSPR_SAMPLER==10, "pixel registers");
+_Static_assert(D3DSIO_DEF==81 && D3DSPR_CONST==2, "pixel constant tokens");

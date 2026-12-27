@@ -7,7 +7,7 @@ typedef unsigned char B;
 enum {
     INDEXED = 3, RS = 8, TRI = 18, STRIP = 19, ISTRIP = 20, FAN = 21, IFAN = 22, TSS = 25, INDEXED2 = 26,
     VIEWPORT = 28, SETTRANSFORM = 36, CLEAR = 42, SET_VS = 47, STREAM = 49, STREAM_UM = 50, SET_INDICES = 51,
-    DRAW = 52, DRAW_INDEXED = 53, CREATE_PS = 54, DELETE_PS = 55, SET_PS = 56, DRAW2 = 59, DRAW_INDEXED2 = 60,
+    DRAW = 52, DRAW_INDEXED = 53, CREATE_PS = 54, DELETE_PS = 55, SET_PS = 56, SET_PS_CONST = 57, DRAW2 = 59, DRAW_INDEXED2 = 60,
     TEXBLT = 38, SET_RT = 41, CREATE_DECL = 71, DELETE_DECL = 72, SET_DECL = 73, SET_FUNC = 76,
     SCISSOR = 79, STREAM2 = 80, BLT = 81, COLORFILL = 82, SET_RT2 = 85, SET_DS = 86,
     STREAM_FREQ = 95, SURFACEBLT = 96
@@ -197,6 +197,7 @@ static int pixel_shader(j19_dp2_context *ctx,U op,const B *p,U bytes,U *taken)
 static int valid_shaders(const j19_dp2_context *ctx)
 {
     if (ctx->pixel_slot>J19_PS_LIMIT) return 0;
+    for (U i=0;i<J19_PS_CONSTANTS;i++) if (!j19_ps_finite(ctx->ps_constants[i])) return 0;
     for (U i=0;i<J19_PS_LIMIT;i++) {
         const j19_shader *s=ctx->shaders+i;
         if (!s->handle) {
@@ -605,9 +606,15 @@ static void unpack(sink *dst, const B *v, U stride, U pos, const U start[3],
         copy_bytes(&draw->extra, &ctx->extra, sizeof draw->extra);
         copy_bytes(&draw->transforms, &ctx->transforms, sizeof draw->transforms);
         copy_bytes(&draw->texture, &ctx->texture, sizeof draw->texture);
+        zero_bytes(draw->ps_values,sizeof draw->ps_values);
         if (ctx->pixel_slot) {
             copy_bytes(&draw->pixel,&ctx->shaders[ctx->pixel_slot-1].program,sizeof draw->pixel);
             if (!draw->pixel.sample) draw->texture.handle=0;
+            U mask=j19_ps_mask(&draw->pixel),n=0;
+            for (U k=0;k<J19_PS_CONSTANTS;k++) if (mask&(1u<<k)) {
+                const U *v=draw->pixel.defined==k+1?draw->pixel.literal:ctx->ps_constants[k];
+                copy_bytes(draw->ps_values[n++],v,4*sizeof(U));
+            }
         } else zero_bytes(&draw->pixel,sizeof draw->pixel);
         uv=draw->uv;
         draw->viewport = ctx->viewport;
@@ -860,6 +867,23 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
             }
             if (rc != J19_DP2_OK) return rc;
             at += 16;
+            continue;
+        }
+        if (op==SET_PS_CONST) {
+            if (!dst->events) return J19_DP2_UNSUPPORTED;
+            for (i=0;i<count;i++) {
+                if (n-at<8) return J19_DP2_TRUNCATED;
+                U base=dword(c+at),nr=dword(c+at+4);
+                at+=8;
+                if (!nr) return J19_DP2_BAD_COUNT;
+                if (nr>(n-at)/16) return J19_DP2_TRUNCATED;
+                if (base>=J19_PS_CONSTANTS || nr>J19_PS_CONSTANTS-base) return J19_DP2_UNSUPPORTED;
+                for (U k=0;k<nr;k++,at+=16) {
+                    U *v=ctx->ps_constants[base+k];
+                    for (U j=0;j<4;j++) v[j]=dword(c+at+4*j);
+                    if (!j19_ps_finite(v)) return J19_DP2_BAD_STATE;
+                }
+            }
             continue;
         }
         if (op==CREATE_DECL || op==DELETE_DECL || op==SET_DECL ||

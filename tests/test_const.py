@@ -1,0 +1,60 @@
+"""API constants, shader-local definitions and captured EU values."""
+from struct import pack,unpack
+import unittest
+from test_shader import (setup,check,alu,output,V,blob,use,make,UNPARSED,PARAM,
+                         TSTART,BIND,TTRI,op)
+
+C0,C7=16,23
+CODE=(alu(5,0,0,C0),alu(2,11,C7,0,True),output(11))
+BASE=(.125,.5,1.,.75)
+NEXT=(.25,.25,.5,1.)
+BIAS=(.125,-.25,.5,-.5)
+ZERO=(0.,)*4
+
+def bits(vals):
+    return unpack('<4I',pack('<4f',*vals))
+
+def define(body,i,vals):
+    return body[:1]+(0x05000051,0xa00f0000+i,*bits(vals))+body[1:]
+
+def constants(i,*values):
+    return op(57,1,i,len(values),*(v for item in values for v in bits(item)))
+
+class Constants(unittest.TestCase):
+    def test_capture(self):
+        d,c=setup()
+        body=blob(CODE)
+        h=TSTART+BIND+make(3,body)+make(4,define(body,7,BIAS))
+        h+=use(3)+TTRI+constants(0,BASE)+TTRI+use(4)+TTRI
+        h+=constants(7,NEXT)+TTRI+constants(0,NEXT)+TTRI+use(3)+TTRI
+        assert d.textured(c,h)==(0,0)
+        for i,(base,bias) in enumerate(((ZERO,ZERO),(BASE,ZERO),(BASE,BIAS),(BASE,BIAS),
+                                        (NEXT,BIAS),(NEXT,NEXT))):
+            check(d.plan(i)[0],CODE,constants={C0:base,C7:bias})
+        assert not d.step()
+        assert d.textured(c,constants(6,BASE,ZERO)+TTRI)==(0,0)
+        check(d.plan(0)[0],CODE,constants={C0:NEXT,C7:ZERO})
+        assert not d.step()
+        both=op(57,2)+constants(7,BIAS)[4:]+constants(0,BASE)[4:]
+        assert d.textured(c,both+TTRI)==(0,0)
+        check(d.plan(0)[0],CODE,constants={C0:BASE,C7:BIAS})
+        d.close()
+    def test_invalid(self):
+        d,c=setup()
+        body=blob(CODE)
+        assert d.textured(c,TSTART+BIND+make(2,body)+use(2)+constants(7,BIAS))==(0,0)
+        prefix=constants(0,NEXT)+TTRI
+        for bad,err in ((constants(8,BASE),UNPARSED),(constants(7,NEXT,BASE),UNPARSED),
+                        (constants(0xffffffff,BASE),UNPARSED),(op(57,1,0,1,2,3),PARAM),
+                        (op(57,1,0,0),PARAM),(op(57,1,0,0xffffffff),PARAM),
+                        (op(57,1,0,1,0,0,0x7f800000,0),PARAM),
+                        (make(1,define(body,0,(0.,0.,float('nan'),1.))),UNPARSED),
+                        (make(1,define(define(body,0,BASE),7,NEXT)),UNPARSED),
+                        (make(1,blob((alu(5,0,C0,C7),output(0)))),UNPARSED),
+                        (make(1,blob((alu(1,1,V),)+CODE)),UNPARSED)):
+            assert d.textured(c,prefix+bad)==(err,4+len(prefix)),bad.hex()
+        assert d.textured(c,TTRI)==(0,0)
+        check(d.plan(0)[0],CODE,constants={C0:ZERO,C7:BIAS})
+        d.close()
+
+if __name__=='__main__': unittest.main(verbosity=2)

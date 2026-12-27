@@ -107,3 +107,5 @@ _Static_assert(offsetof(D3DNTHAL_DP2SETSTREAMSOURCEFREQ,dwDivider)==4, "frequenc
 _Static_assert(sizeof(D3DNTHAL_DP2PIXELSHADER)==4, "pixel handle");
 _Static_assert(sizeof(D3DNTHAL_DP2CREATEPIXELSHADER)==8 &&
     offsetof(D3DNTHAL_DP2CREATEPIXELSHADER,dwCodeSize)==4, "pixel program size");
+_Static_assert(sizeof(D3DNTHAL_DP2SETPIXELSHADERCONST)==8 &&
+    offsetof(D3DNTHAL_DP2SETPIXELSHADERCONST,dwCount)==4, "pixel constants");

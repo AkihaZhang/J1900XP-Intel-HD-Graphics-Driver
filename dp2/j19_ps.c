@@ -8,6 +8,7 @@ static U token(const B *p)
 }
 static U source(U t)
 {
+    if (t>=0xa0e40000 && t<0xa0e40000+J19_PS_CONSTANTS) return J19_PS_C0+(t&7);
     if (t==0x90e40000) return J19_PS_V0;
     if ((t&~15u)==0x80e40000 && (t&15)<12) return t&15;
     return 255;
@@ -32,6 +33,15 @@ int j19_ps_compile(const B *code,U bytes,j19_ps *out)
             U size=(tag>>16)*4;
             if (size>bytes-at) return 0;
             at+=size;
+            continue;
+        }
+        if (tag==0x05000051) { /* def c#, x,y,z,w */
+            if (bytes-at<20 || ps.count || ps.sample || ps.defined) return 0;
+            U target=token(code+at);
+            if (target<0xa00f0000 || target>=0xa00f0000+J19_PS_CONSTANTS) return 0;
+            ps.defined=(B)((target&7)+1);
+            for (U k=0;k<4;k++) ps.literal[k]=token(code+at+4+4*k);
+            at+=20;
             continue;
         }
         /* Only exact instruction tokens, including length and controls.

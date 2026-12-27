@@ -213,6 +213,7 @@ typedef struct j19_dp2_context {
     j19_declaration declarations[J19_DECL_LIMIT];
     j19_u32 pixel_slot; /* 1-based index, 0 for fixed function */
     j19_shader shaders[J19_PS_LIMIT];
+    j19_u32 ps_constants[J19_PS_CONSTANTS][4];
     j19_dp2_rect viewport;
     j19_dp2_state state;
     j19_dp2_extra extra;
@@ -228,6 +229,7 @@ typedef struct j19_dp2_draw {
     j19_u32 edge_flags;        /* D3DTRIFLAG_EDGEENABLE1/2/3 */
     j19_dp2_transforms transforms; /* independent snapshot, vertices unchanged */
     j19_dp2_texture texture;
+    j19_u32 ps_values[J19_PS_ALUS-1][4]; /* referenced constants, ascending order */
     j19_ps pixel; /* immutable per-draw IR, zero count for fixed function */
     j19_u32 uv[3][2]; /* little-endian IEEE-754 bits, TEX1 only */
 } j19_dp2_draw;

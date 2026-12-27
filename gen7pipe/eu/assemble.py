@@ -17,7 +17,7 @@ def generate(tools):
     with TemporaryDirectory() as tmp:
         for stage,count in [('diffuse_vs',17),('diffuse_ps',5),('modulate_vs',17),
                             ('modulate_ps',12),('modulate_rgb_ps',12),
-                            ('ps_alu',8),('stage_ops',44),('screen_vs',6),('screen_tex_vs',6)]:
+                            ('ps_imm',1),('ps_alu',8),('stage_ops',44),('screen_vs',6),('screen_tex_vs',6)]:
             name='urb MsgDesc:' if stage.endswith('_vs') else 'RT write SIMD8'
             path = HERE / (stage+'.asm')
             program = Path(tmp) / (stage+'.bin')
@@ -26,7 +26,7 @@ def generate(tools):
             listing = run([dis, '--gen=byt', '--input-path='+str(program)],
                           check=True, capture_output=True, text=True).stdout
             assert len(data)==16*count
-            if stage in ('ps_alu','stage_ops'):
+            if stage in ('ps_imm','ps_alu','stage_ops'):
                 assert 'EOT' not in listing and 'send' not in listing
                 assert listing.count('align1 1Q')==count
             else:

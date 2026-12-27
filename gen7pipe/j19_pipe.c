@@ -18,19 +18,32 @@ static void words(U *dst,const U *source,U n)
     for (U i=0;i<n;i++) dst[i]=source[i];
 }
 /* A maximum of seven input instructions, five RGBA operations, one send.
- * The validated IR can only select an arithmetic template and GRF numbers.
+ * The validated IR selects a template, GRF numbers and finite immediates.
  * g12..15 are v0, g16..63 are r0..11, g124..127 hold oC0. */
-_Static_assert(J19_PS+(7+4*J19_PS_ALUS+1)*16<=J19_VB && sizeof ps_alu==8*16,
+_Static_assert(J19_PS+(7+4*J19_PS_ALUS+1)*16<=J19_VB && sizeof ps_alu==8*16 &&
+               sizeof ps_imm==16 && 64+4*J19_PS_CONSTANTS<=124,
                "programmable PS bounds");
 static U ps_reg(U reg)
 {
+    if (reg>=J19_PS_C0) return 64+4*(reg-J19_PS_C0);
     return reg==J19_PS_OC0?124:reg==J19_PS_V0?12:16+reg*4;
 }
-static void emit_ps(U *p,const j19_ps *ps)
+static void emit_ps(U *p,const j19_dp2_draw *d)
 {
+    const j19_ps *ps=&d->pixel;
     U first=ps->sample?0:3;
     words(p,modulate_ps+first*4,(7-first)*4);
     p+=(7-first)*4;
+    U mask=j19_ps_mask(ps),n=0;
+    for (U k=0;k<J19_PS_CONSTANTS;k++) if (mask&(1u<<k)) {
+        for (U c=0;c<4;c++,p+=4) {
+            p[0]=ps_imm[0];
+            p[1]=(ps_imm[1]&~(127u<<21))|((64+4*k+c)<<21);
+            p[2]=ps_imm[2];
+            p[3]=d->ps_values[n][c];
+        }
+        ++n;
+    }
     for (U i=0;i<ps->count;i++) {
         const j19_ps_alu *a=ps->alu+i;
         U op=a->op&127;
@@ -173,6 +186,11 @@ static int encode(const j19_gtt_arena *a,const j19_dd_surface *rt,
         j19_gtt_describe(a,page,&state) || !depth(a,rt,z,tex,page,d,zd) ||
         !j19_target_encode(a,rt->handle,page,rt->width,rt->height,rt->pitch,
                            &d->viewport,&target,sizeof target)) return 0;
+    if (d->pixel.count) {
+        U mask=j19_ps_mask(&d->pixel);
+        for (U i=0;mask;i++,mask&=mask-1)
+            if (!j19_ps_finite(d->ps_values[i])) return 0;
+    }
     vb.gpu_base=state.gpu_base; vb.mapped_bytes=state.mapped_bytes;
     U one=3*j19_fvf_stride(d->triangle.fvf);
     if (n*one>J19_GROUP_BYTES) return 0;
@@ -225,7 +243,7 @@ static int encode(const j19_gtt_arena *a,const j19_dd_surface *rt,
     }
     if (tex) sampler(p,tex,address,&d->texture);
     if (d->pixel.count) {
-        emit_ps(p+J19_PS/4,&d->pixel);
+        emit_ps(p+J19_PS/4,d);
     } else if (tex) {
         U *ps=p+J19_PS/4;
         words(ps,stage==J19_TEX_RGB?modulate_rgb_ps:modulate_ps,sizeof modulate_ps/4);

@@ -1,6 +1,6 @@
 """ps_2_0 tokens -> x86 HAL -> private SIMD8 image. No hardware execution."""
 from pathlib import Path
-from struct import iter_unpack
+from struct import iter_unpack, pack, unpack
 import os
 import subprocess
 import tempfile
@@ -24,7 +24,9 @@ def output(r):
 def blob(code,sample=True):
     tokens=[0xffff0200,*DEFV]
     if sample: tokens.extend(TEXLD)
-    def source(r): return 0x90e40000 if r==V else 0x80e40000+r
+    def source(r):
+        if r>=16: return 0xa0e40000+r-16
+        return 0x90e40000 if r==V else 0x80e40000+r
     for cmd,dst,a,b,sat in code:
         target=0x800f0000+(0x800 if dst==OUT else dst)+(sat<<20)
         tokens.extend([cmd+((2 if b is None else 3)<<24),target,source(a)])
@@ -36,8 +38,8 @@ def make(h,tokens):
 def use(h): return op(56,1,h)
 def drop(h): return op(55,1,h)
 
-def oracle(code,color,texel):
-    temps={V:color,0:texel}
+def oracle(code,color,texel,constants):
+    temps={V:color,0:texel,**constants}
     for cmd,dst,a,b,sat in code:
         x=temps[a]
         if cmd==1: v=x
@@ -59,6 +61,10 @@ def model(program,texels,colors,sample):
         cmd=op0&0x7fffffff
         assert cmd in (0x00600001,0x00600040,0x00600041)
         dst=(fmt>>21)&127
+        if fmt&0xf01fffff==0x200073fd:
+            assert op0==0x00600001 and a==0 and 64<=dst<96
+            regs[dst]=unpack('<f',pack('<I',b))*8
+            continue
         assert 16<=dst<=63 or 124<=dst<=127
         assert a&~0xfe0==0x008d0000
         x=regs[(a>>5)&127]
@@ -74,15 +80,19 @@ def model(program,texels,colors,sample):
         regs[dst]=result
     return list(zip(*(regs[i] for i in range(124,128))))
 
-def assemble(code,sample):
+def assemble(code,sample,constants):
     # Independent lowering via Mesa source syntax, checked when tools exist.
     asm=Path(os.environ['J19_MESA_TOOLS'])/'i965_asm'
     base=(Path(__file__).resolve().parents[1]/'gen7pipe/eu/modulate_ps.asm').read_text()
     text=base[base.index('pln(8)'):base.index('mul.sat')]
     if not sample: text=text[text.index('pln(8) g12'):]
+    for k,values in sorted(constants.items()):
+        for i,value in enumerate(values):
+            bits=unpack('<I',pack('<f',value))[0]
+            text+='mov(8) g%d<1>F 0x%08xF { align1 1Q };\n'%(k*4+i,bits)
     for cmd,dst,a,b,sat in code:
         for c in range(4):
-            def reg(r): return 'g'+str(({OUT:124,V:12}.get(r,16+4*r))+c)
+            def reg(r): return 'g'+str((r*4 if r>=16 else {OUT:124,V:12}.get(r,16+4*r))+c)
             name={1:'mov',2:'add',3:'add',5:'mul'}[cmd]+('.sat' if sat else '')
             text+=name+'(8) '+reg(dst)+'<1>F '+reg(a)+'<8,8,1>F'
             if b is not None: text+=' '+('-' if cmd==3 else '')+reg(b)+'<8,8,1>F'
@@ -94,18 +104,19 @@ def assemble(code,sample):
         subprocess.run([asm,'-g','byt',src,'-o',dst],check=True)
         return dst.read_bytes()
 
-def check(page,code,sample=True):
+def check(page,code,sample=True,constants=None):
+    constants=constants or {}
     start=0x440
-    end=start+16*((7 if sample else 4)+4*len(code)+1)
+    end=start+16*((7 if sample else 4)+4*(len(code)+len(constants))+1)
     assert end<=0x600 and not any(page[end:0x600])
     program=bytes(page[start:end])
     ref=(Path(__file__).resolve().parents[1]/'build/texture.fixture').read_bytes()
     assert program[:(112 if sample else 64)]==ref[(start if sample else start+48):start+112]
     assert program[-16:]==ref[start+176:start+192]
-    if os.environ.get('J19_MESA_TOOLS'): assert program==assemble(code,sample)
+    if os.environ.get('J19_MESA_TOOLS'): assert program==assemble(code,sample,constants)
     colors=[(i/8,(7-i)/8,.75,.25) for i in range(8)]
     texels=[(.625,.75,i/8,1.) for i in range(8)]
-    assert model(program,texels,colors,sample)==[oracle(code,c,t) for c,t in zip(colors,texels)]
+    assert model(program,texels,colors,sample)==[oracle(code,c,t,constants) for c,t in zip(colors,texels)]
 
 COMPLEX=(alu(5,11,0,V),alu(3,1,V,11,True),alu(2,0,0,1),alu(1,2,0,sat=True),output(2))
 SIMPLE=(output(0),)
