@@ -42,7 +42,7 @@ static void format(const j19_device *d, DDPIXELFORMAT *f,unsigned alpha)
     f->dwGBitMask=d->bpp==2 ? 0x07e0 : 0x00ff00;
     f->dwBBitMask=d->bpp==2 ? 0x001f : 0x0000ff;
 }
-static BOOL native_format(const j19_device *d, const DDPIXELFORMAT *f,unsigned alpha)
+BOOL j19_native_format(const j19_device *d, const DDPIXELFORMAT *f,unsigned alpha)
 {
     DDPIXELFORMAT v;
     format(d,&v,alpha);
@@ -74,7 +74,7 @@ j19_surface *j19_lookup(j19_device *d, DD_DIRECTDRAW_GLOBAL *dd, DD_SURFACE_LOCA
             g->lPitch!=(LONG)s->image.pitch) return NULL;
         if (s->caps&DDSCAPS_ZBUFFER)
             return s->image.format==J19_D16_Y && z16_format(&g->ddpfSurface)?s:NULL;
-        if (!native_format(d,&g->ddpfSurface,s->alpha)) return NULL;
+        if (!j19_native_format(d,&g->ddpfSurface,s->alpha)) return NULL;
         return s;
     }
     return NULL;
@@ -96,6 +96,8 @@ HRESULT j19_dispatch(j19_device *d,j19_surface *dst,j19_surface *src,
             goto missing;
     if (d->render) for (unsigned i=0;i<d->render->pages;i++)
         if (!j19_pt_bound(d->table,d->render->state[i])) goto missing;
+    if (d->render) for (unsigned i=0;i<d->render->uploads;i++)
+        if (!j19_pt_bound(d->table,d->render->sources[i])) goto missing;
     int rc=j19_flow_start(&d->flow,jobs,n,d->ops->milliseconds(d),&post);
     if (rc==J19_FLOW_WAIT) return DDERR_WASSTILLDRAWING;
     if (rc!=J19_FLOW_OK) return DDERR_INVALIDPARAMS;
@@ -184,8 +186,8 @@ static HRESULT describe(j19_device *d, const DDSURFACEDESC *desc, unsigned *pitc
         return DDERR_UNSUPPORTED;
     if ((desc->dwFlags&DDSD_CKSRCBLT) &&
         ((caps&GPU3D) || !valid_key(d,&desc->ddckCKSrcBlt))) return DDERR_UNSUPPORTED;
-    if ((desc->dwFlags&DDSD_PIXELFORMAT) && !native_format(d,&desc->ddpfPixelFormat,0) &&
-        !((caps&GPU3D) && native_format(d,&desc->ddpfPixelFormat,1)))
+    if ((desc->dwFlags&DDSD_PIXELFORMAT) && !j19_native_format(d,&desc->ddpfPixelFormat,0) &&
+        !((caps&GPU3D) && j19_native_format(d,&desc->ddpfPixelFormat,1)))
         return DDERR_INVALIDPIXELFORMAT;
     if (!desc->dwWidth || !desc->dwHeight || desc->dwWidth>32704/d->bpp ||
         desc->dwHeight>32767 || ((caps&GPU3D) && desc->dwHeight>16384))

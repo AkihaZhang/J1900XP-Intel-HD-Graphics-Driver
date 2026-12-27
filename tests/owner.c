@@ -15,7 +15,9 @@ static j19_gtt_handle scratch;
 static U fault,pid,now,stopped,bad,waits,commits,maps,limit,checks;
 static U aliases[DMA/PAGE],clients[DMA/PAGE];
 static U lengths[4],issuers[4];
-static Byte snaps[4][65536];
+static Byte snaps[4][65536],sys_copy[DMA];
+static U copied;
+enum { SYSTEM=0x12000000 };
 
 static int held(void *p,U epoch) { return p==&o && epoch==EPOCH && fault!=7; }
 static int confirm(void *p,U epoch,U what)
@@ -72,6 +74,26 @@ static const Byte *capture(void *p,U who,U kind,const void *token,U off,U n)
         who!=issuers[i] || off>lengths[i] || n>lengths[i]-off) return NULL;
     return snaps[i]+off;
 }
+/* Only in the fixture. The mock OS owns one bounded user range and
+ * verifies the live association before making the packed private copy. */
+static const Byte *snapshot(void *p,const j19_system *s,const j19_dp2_rect *r)
+{
+    if (s->owner!=process(p) || s->token<SYSTEM || s->token>=SYSTEM+DMA ||
+        s->pitch*s->height>SYSTEM+DMA-s->token || fault==21 ||
+        (fault==22 && copied)) return NULL;
+    DD_SURFACE_LOCAL *l=(DD_SURFACE_LOCAL *)s->local;
+    DD_SURFACE_GLOBAL *g=l->lpGbl;
+    if (!g || !l->lpSurfMore || l->lpSurfMore->dwSurfaceHandle!=s->id ||
+        (U)g!=s->global || g->fpVidMem!=s->token || g->wWidth!=s->width ||
+        g->wHeight!=s->height || (U)g->lPitch!=s->pitch ||
+        s->caps!=l->ddsCaps.dwCaps || !j19_native_format(&o.device,&g->ddpfSurface,s->alpha))
+        return NULL;
+    U stride=(r->right-r->left)*4;
+    for (U y=r->top;y<r->bottom;y++)
+        j19_copy(sys_copy+(y-r->top)*stride,(Byte *)s->token+y*s->pitch+r->left*4,stride);
+    ++copied;
+    return sys_copy;
+}
 /* Read the modeled GGTT, independently of the pool allocator. */
 static U *translate(U gpu,U mask)
 {
@@ -126,7 +148,7 @@ static int start(U arg,U *out)
     j19_dma_grant g={(U *)backing,PHYS,0,DMA,EPOCH,J19_MAP_REQUIRED,&o,held};
     j19_aperture m={mmio,sizeof mmio,0x0f318086,EPOCH,J19_WINDOW_REQUIRED,
                     GPU,GPU+RANGE,&o,confirm,barrier};
-    j19_platform host={&o,stage,DMA,process,ticks,expose,hide,capture,wait,stop};
+    j19_platform host={&o,stage,DMA,process,ticks,expose,hide,capture,snapshot,wait,stop};
     j19_layout layout;
     if (arg==2) { cfg.pitch=1600; cfg.bpp=2; host.capture=NULL; }
     else if (arg!=32) return 0;
@@ -210,6 +232,7 @@ DWORD APIENTRY fixture_owner(U action,U arg,U *out)
     case 14: return (U)mmio;
     case 15: now=arg; return 1;
     case 16: return (U)stage;
+    case 17: out[0]=copied; out[1]=r->uploads; out[2]=pool.used; return 1;
     default: return 0;
     }
 }

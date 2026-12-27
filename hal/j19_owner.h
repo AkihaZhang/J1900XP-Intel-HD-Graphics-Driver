@@ -28,6 +28,11 @@ typedef struct {
     /* Trusted immutable capture. Must be stable until the DDI returns. */
     const unsigned char *(*capture)(void *,unsigned pid,unsigned kind,
                                      const void *token,unsigned start,unsigned size);
+    /* Resolve the live local-object handle and process, recheck the
+     * registered metadata, then capture only the rectangle into stable
+     * tightly packed private rows. No user aliases or borrowed runtime data.
+     * The copy is consumed before returning to the next platform call. */
+    const unsigned char *(*snapshot)(void *,const j19_system *,const j19_dp2_rect *);
     /* A single bounded event wait. Never fabricate completion. */
     BOOL (*wait)(void *,unsigned engine,unsigned remaining_ms);
     /* Idempotent stop. Retain the leases and keep BAR access valid until

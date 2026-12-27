@@ -94,3 +94,10 @@ typedef struct {
     RECTL rRect;
     DWORD Color;
 } D3DNTHAL_DP2COLORFILL;
+typedef D3DNTHAL_DP2BLT D3DNTHAL_DP2SURFACEBLT;
+typedef struct {
+    DWORD dwDDDestSurface,dwDDSrcSurface;
+    POINT pDest;
+    RECTL rSrc;
+    DWORD dwFlags;
+} D3DNTHAL_DP2TEXBLT;

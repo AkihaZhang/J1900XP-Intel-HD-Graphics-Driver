@@ -188,6 +188,45 @@ static void blits(void)
     CHECK(run(illegal,8,0x42,1)==J19_DP2_NO_TARGET);
     resources=NULL;
 }
+static void uploads(void)
+{
+    j19_dp2_target t[]={{1,18,14,0,J19_TARGET_RENDER},{2,21,17,0,J19_TARGET_SYSTEM},
+                         {3,21,17,0,J19_TARGET_IMAGE},{4,21,17,0,J19_TARGET_DEPTH}};
+    j19_dp2_resources table={views,2,t,4};
+    U cmd[]={OP(96,2),2,3,2,12,9,0,1,6,1,15,8,0,0,
+             2,0,1,21,17,0,3,0,0,21,16,0,0,
+             OP(38,2),3,2,0,0,1,1,21,17,0, 1,3,0,1,1,1,19,14,0};
+    resources=&table;
+    CHECK(!j19_dp2_init(&ctx,64,64));
+    j19_dp2_context original=ctx;
+    for (U n=1;n<sizeof cmd;n++) {
+        int rc=run(cmd,n,0x42,4);
+        CHECK(rc==(n==108?0:J19_DP2_TRUNCATED));
+    }
+    CHECK(!run(cmd,sizeof cmd,0x42,4) && written==4 && !memcmp(&ctx,&original,sizeof ctx));
+    CHECK(out[0].kind==J19_DP2_SURFACEBLT && out[1].kind==J19_DP2_SURFACEBLT);
+    CHECK(out[2].kind==J19_DP2_TEXBLT && out[3].kind==J19_DP2_TEXBLT);
+    CHECK(out[2].data.blt.from.left==1 && out[2].data.blt.to.right==20 &&
+          out[3].target_handle==1 && out[3].data.blt.to.bottom==14);
+    CHECK(run(cmd,sizeof cmd,0x42,3)==J19_DP2_CAPACITY && at==108);
+    for (U i=0;i<sizeof cmd/4;i++) {
+        U saved=cmd[i];
+        cmd[i]=UINT_MAX;
+        CHECK(run(cmd,sizeof cmd,0x42,4));
+        cmd[i]=saved;
+    }
+    t[1].busy=1;
+    CHECK(run(cmd,sizeof cmd,0x42,4)==J19_DP2_BUFFER_BUSY);
+    t[1].busy=0;
+    t[1].role=J19_TARGET_DEPTH;
+    CHECK(run(cmd,sizeof cmd,0x42,4)==J19_DP2_NO_TARGET);
+    t[1].role=J19_TARGET_IMAGE;
+    CHECK(run(cmd,sizeof cmd,0x42,4)==J19_DP2_NO_TARGET);
+    t[1].role=J19_TARGET_SYSTEM;
+    t[2].role=J19_TARGET_SYSTEM;
+    CHECK(run(cmd,sizeof cmd,0x42,4)==J19_DP2_NO_TARGET);
+    resources=NULL;
+}
 int main(void)
 {
     for (U size=2;size<=4;size+=2) for (U type=4;type<=6;type++) {
@@ -201,6 +240,7 @@ int main(void)
     signed_limits();
     destinations();
     blits();
+    uploads();
     printf("PASS: %u guarded DP2 resource decodes, 16/32-bit indices, signed bases, targets and transfers\n",checks);
     return 0;
 }

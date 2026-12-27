@@ -137,6 +137,36 @@ static BOOL release_page(D *d,H h)
 {
     return j19_pool_free(owner(d)->pool,h,J19_DMA_BATCH);
 }
+static BOOL release_upload(D *d,H h)
+{
+    return j19_pool_free(owner(d)->pool,h,J19_DMA_UPLOAD);
+}
+static HRESULT upload(D *d,const j19_system *s,const j19_dp2_rect *rect,j19_dd_surface *dst)
+{
+    O *o=owner(d);
+    j19_aperture *m=&o->window.map;
+    U bytes=dst->pitch*dst->height;
+    if (d->lost || o->window.state!=J19_W_ENGINES ||
+        !m->confirm(m->cookie,m->epoch,J19_GT_IDLE)) return DDERR_SURFACELOST;
+    if (s->owner!=process(d)) return DDERR_INVALIDOBJECT;
+    if (!j19_pool_new(o->pool,J19_DMA_UPLOAD,bytes,&dst->handle)) return DDERR_OUTOFVIDEOMEMORY;
+    volatile U *out=j19_pool_view(o->pool,dst->handle,J19_DMA_UPLOAD,0,bytes);
+    if (!out) return DDERR_SURFACELOST;
+    const Byte *src=o->host.snapshot(o->host.cookie,s,rect);
+    if (!src) {
+        if (!release_upload(d,dst->handle)) return DDERR_SURFACELOST;
+        dst->handle=(H){0};
+        return DDERR_INVALIDPARAMS;
+    }
+    /* One aligned UC store per pixel. The packed snapshot need not be
+     * DWORD aligned, and never supplies the CPU destination pitch. */
+    for (U y=0;y<dst->height;y++)
+        for (U x=0;x<dst->width;x++,src+=4)
+            out[y*(dst->pitch/4)+x]=src[0]|(U)src[1]<<8|(U)src[2]<<16|(U)src[3]<<24;
+    if (!m->barrier(m->cookie,J19_RELEASE) ||
+        !m->confirm(m->cookie,m->epoch,J19_GT_IDLE)) return DDERR_SURFACELOST;
+    return DD_OK;
+}
 static BOOL job_for(D *d,const j19_job *j,U i,U engine)
 {
     return !d->lost && !d->writing && !d->flow.count && owner(d)->window.state==J19_W_ENGINES &&
@@ -153,7 +183,7 @@ static HRESULT prepare(D *d,const j19_plan *plans,U n)
 {
     j19_render *r=d->render;
     U k=0;
-    if (!n || n>J19_EVENTS || plans!=r->plan || r->pages>n) return DDERR_SURFACELOST;
+    if (!n || n>J19_EVENTS || plans!=r->plan || r->pages>n || r->uploads>n-r->pages) return DDERR_SURFACELOST;
     for (U i=0;i<n;i++) {
         const j19_plan *p=plans+i;
         if (p->target_slot>=J19_SURFACES || !(d->held&(1u<<p->target_slot)) ||
@@ -223,6 +253,7 @@ BOOL j19_owner_prepare(O *o,j19_pool *pool,const j19_aperture *m,H scratch,
         r->mode=c->constant_mode; r->urb_kb=c->urb_kb;
         r->acquire=acquire_page; r->release=release_page; r->prepare=prepare;
         r->buffer=buffer; r->capture=capture;
+        if (h->snapshot) { r->upload=upload; r->release_upload=release_upload; }
     }
     j19_layout layout;
     layout.epoch=m->epoch;

@@ -82,6 +82,7 @@ static inline void j19_copy(void *dst,const void *src,unsigned n) {
     while (n--) *d++=*s++;
 }
 #define HANDLED(p,hr) ((p)->ddRVal=(hr),1u)
+BOOL j19_native_format(const j19_device *,const DDPIXELFORMAT *,unsigned);
 BOOL j19_shutdown(DHPDEV);
 j19_device *j19_from_pdev(DHPDEV);
 j19_surface *j19_lookup(j19_device *,DD_DIRECTDRAW_GLOBAL *,DD_SURFACE_LOCAL *);

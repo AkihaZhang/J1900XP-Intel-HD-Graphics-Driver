@@ -36,17 +36,17 @@ if (rc == J19_DP2_OK) {
 | [3 · INDEXEDTRIANGLELIST](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2indexedtrianglelist) | 每个三角形三个 WORD 顶点索引和一个 WORD 边标志。只接受 0x100、0x200、0x400 的组合或零 |
 | [8 · RENDERSTATE](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2renderstate) | 每条两个 DWORD。基础状态为 ZENABLE 7（0–2）、CULLMODE 22（1–3）、LIGHTING 137（0 或 1） |
 | [18 · TRIANGLELIST](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2trianglelist) | 一个 WORD 起始顶点索引，头部计数为三角形数，每个取连续 3 个顶点 |
-| [25 · TEXTURESTAGESTATE](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2texturestagestate) | WORD 阶段、WORD 状态、DWORD 值。只支持阶段 0 的 COLOROP=SELECTARG1 和 COLORARG1=DIFFUSE |
+| [25 · TEXTURESTAGESTATE](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2texturestagestate) | WORD 阶段、WORD 状态、DWORD 值。阶段 0 支持漫反射及单纹理调制，详见渲染管线 |
 | [26 · INDEXEDTRIANGLELIST2](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2indexedtrianglelist2) | 整条命令先给一个 WORD 基准索引，再给每个三角形三个 WORD 相对索引。按 32 位相加后逐个检查边界，三条边均可见 |
 | [28 · VIEWPORTINFO](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2viewportinfo) | 单条，四个 DWORD 为 X、Y、宽、高。拒绝空视口和超出目标的视口 |
-| [42 · CLEAR](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2clear) | 标志、颜色、深度位、模板值共 16 字节，紧接计数个 16 字节有符号 RECT。仅清颜色，忽略未选用的深度与模板值 |
+| [42 · CLEAR](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2clear) | 标志、颜色、深度位、模板值共 16 字节，紧接计数个 16 字节有符号 RECT。支持颜色、D16 或两者同时清除，未实现模板 |
 | [50 · SETSTREAMSOURCEUM](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2setstreamsourceum) | 单条，两个 DWORD。要求流号 0 且步长与 FVF 一致 |
 | [52 · DRAWPRIMITIVE](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2drawprimitive) | 每条三个 DWORD，类型 4、起始顶点索引、非零三角形数。要求先绑定步长匹配的流 0 |
 | [59 · DRAWPRIMITIVE2](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2drawprimitive2) | 同上，第二个 DWORD 改为起始字节偏移，只接受变换后的 XYZRHW |
 
 扩展接口还解析以下[渲染状态](https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3drenderstatetype)。FILLMODE 8 接受 1–3，SHADEMODE 9 接受 1–2，ZWRITEENABLE 14 与 ALPHABLENDENABLE 27 接受 0 或 1，ZFUNC 23 接受 1–8，COLORWRITEENABLE 168 接受 0–15。
 
-CLEAR 的 TARGET（1）要求至少一个完全在目标内的矩形，不再次裁剪。TARGET 加 COMPUTERECTS（9）会按视口求交，跳过空交集。此标志组合允许计数为零，表示整个当前视口。原始空矩形、反向矩形和深度或模板清除均拒绝。
+CLEAR 的 TARGET（1）要求至少一个完全在目标内的矩形，不再次裁剪。TARGET 加 COMPUTERECTS（9）会按视口求交，跳过空交集。此标志组合允许计数为零，表示整个当前视口。原始空矩形、反向矩形和模板清除均拒绝。D16 清除要求存在匹配的深度绑定，见[深度缓冲说明](../gen7pipe/README.md)。
 
 基础三角形接口支持 XYZ + DIFFUSE（0x42，16 字节）或 XYZRHW + DIFFUSE（0x44，20 字节）。事件接口还支持各带一组二维纹理坐标（0x142 和 0x144，24 和 28 字节）。包括纯状态调用也请传入有效格式。坐标保留浮点位模式。屏幕坐标的范围由[顶点编码器](../gen7draw/README.md)复核。带资源的事件接口处理流和索引缓冲绑定、目标切换、固定功能矩阵及第一纹理阶段。暂不接收应用程序的着色器字节码。
 
@@ -88,6 +88,15 @@ cc -std=c11 -pedantic -Wall -Wextra -Werror -O2 j19_dp2.c test_dp2.c -o test_dp2
 
 [DP2BLT](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2blt) 的操作码为 81，每条 52 字节。只接受不同的同格式表面、零级 MIP 和完整落在各自表面内的非空矩形。相同尺寸走 BCS。尺寸不同时，过滤值 0 和 1 采用点采样，2 使用线性过滤。由于采样器钳位于整张纹理边缘，线性缩放目前只接受完整源图，避免混入矩形以外的纹素。缩放限制与 [DirectDraw 路径](../hal/README.md)一致。
 
-图像、可绑定渲染目标、深度表面和缓冲句柄分开验证。每个操作数需要属于同一个 DirectDraw 客户端与进程。所有用到的表面持有到最后一次完成。两个命令都不接收任意地址。系统内存上传的 [DP2SURFACEBLT](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2surfaceblt) 另有约定，当前未实现。
+图像、可绑定渲染目标、深度表面和缓冲句柄分开验证。每个操作数需要属于同一个 DirectDraw 客户端与进程。所有用到的表面持有到最后一次完成。两个命令都不接收任意地址。系统内存使用下面的专用路径。
 
 [测试](../tests/test_transfer.py)将两次填充、纹理缩放、等尺寸复制、清屏与三角形绘制排在同一次调用中，交叉检查提交次序、表面地址和完成条件。宿主 C 测试逐字节截断多记录输入，检查错误位置、容量和失败回退。
+
+## 从系统内存上传
+
+- [DP2SURFACEBLT](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2surfaceblt) 为 96，每条 52 字节。从系统内存向显存上传相同格式、相同尺寸的矩形。两端 MIP 层和保留标志均须为零。对应 [UpdateSurface 的限制](https://learn.microsoft.com/en-us/windows/win32/api/d3d9/nf-d3d9-idirect3ddevice9-updatesurface)。
+- [DP2TEXBLT](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2texblt) 为 38，每条 36 字节。由目标点和源矩形计算复制范围。支持单层二维纹理从系统内存上传或在显存内复制，尚不支持托管预加载、立方体和多级复制。
+- [D3dCreateSurfaceEx](https://learn.microsoft.com/en-us/windows/win32/api/ddrawint/nc-ddrawint-pdd_createsurfaceex) 建立同一进程、局部 DirectDraw 对象与句柄的关联。系统内存表面以空 fpVidMem 通知释放，也可随局部对象一起解除。当前仅接受严格匹配的 X8R8G8B8、A8R8G8B8 正行距表面。
+- 平台需验证源仍然有效，按矩形捕获私有副本。驱动在提交前把有效像素逐行复制到只读 DMA 分配，按 64 字节对齐，填充为零。BCS 只读取这些页。缺少捕获服务时不接受系统表面。最后一条作业完成或安全停止以前不会释放上传页。
+
+[上传测试](../tests/test_upload.py)使用独立 x86 夹具检查完整上传数据、源与目标页权限、BCS 到 RCS 的顺序、源指针修改、句柄重用、内存不足和停机重试。系统捕获与完成事件均由模拟平台提供。具体 XP 运行库如何选择上传命令仍待确认。

@@ -18,7 +18,7 @@ BOOL j19_d3d_available(j19_device *d)
 }
 BOOL j19_d3d_attach(j19_device *d)
 {
-    if (adapter || !j19_d3d_available(d) || d->render->count || d->render->pages) return FALSE;
+    if (adapter || !j19_d3d_available(d) || d->render->count || d->render->pages || d->render->uploads) return FALSE;
     adapter=d;
     return TRUE;
 }
@@ -32,6 +32,7 @@ void j19_d3d_detach(j19_device *d)
 {
     if (adapter!=d) return;
     adapter=NULL;
+    j19_zero(d->render->system,sizeof d->render->system);
     for (unsigned i=0;i<J19_CONTEXTS;i++) discard(&d->render->contexts[i]);
 }
 BOOL j19_d3d_retire(j19_device *d)
@@ -49,6 +50,15 @@ BOOL j19_d3d_retire(j19_device *d)
             return FALSE;
         }
         --r->pages;
+    }
+    while (r->uploads) {
+        j19_gtt_handle h=r->sources[r->uploads-1];
+        if ((d->table->state!=J19_PT_CLOSED && j19_pt_remove(d->table,h)) ||
+            !r->release_upload(d,h)) {
+            d->lost=TRUE;
+            return FALSE;
+        }
+        --r->uploads;
     }
     r->count=0;
     d->held=0;
@@ -93,6 +103,60 @@ void j19_d3d_forget(j19_device *d,j19_surface *s)
     s->runtime_id=0;
 }
 
+static j19_system *find_system(DD_DIRECTDRAW_LOCAL *client,unsigned id)
+{
+    for (unsigned i=0;i<J19_SURFACES;i++) {
+        j19_system *v=adapter->render->system+i;
+        if (v->client==client && v->id==id) return v;
+    }
+    return NULL;
+}
+/* System memory belongs to the runtime. Never keep a mapped view, install
+ * a user PTE, write dwReserved1 or resolve the token directly in this code. */
+static HRESULT system_ex(DD_DIRECTDRAW_LOCAL *client,DD_SURFACE_LOCAL *l,unsigned id)
+{
+    j19_device *d=adapter;
+    DD_SURFACE_GLOBAL *g=l->lpGbl;
+    unsigned pid=d->ops->process(d),caps=l->ddsCaps.dwCaps;
+    if (!d->render->upload || !d->render->release_upload) return DDERR_UNSUPPORTED;
+    if (!g || !pid) return DDERR_INVALIDOBJECT;
+    j19_system *old=find_system(client,id),*free_slot=NULL;
+    if (old && (old->owner!=pid || old->local!=(ULONG_PTR)l || old->global!=(ULONG_PTR)g))
+        return DDERR_INVALIDOBJECT;
+    if (!g->fpVidMem) {
+        /* D3dCreateSurfaceEx with null fpVidMem disassociates system memory.
+         * Already submitted work uses its own immutable upload pages. */
+        if (!old) return DDERR_INVALIDOBJECT;
+        j19_zero(old,sizeof *old);
+        return DD_OK;
+    }
+    if (d->lost) return DDERR_SURFACELOST;
+    if ((caps!=(DDSCAPS_SYSTEMMEMORY|DDSCAPS_TEXTURE) &&
+         caps!=(DDSCAPS_SYSTEMMEMORY|DDSCAPS_OFFSCREENPLAIN)) ||
+        l->lpSurfMore->dwMipMapCount>1 || l->lpSurfMore->capsEx[0] ||
+        l->lpSurfMore->capsEx[1] || l->lpSurfMore->capsEx[2]) return DDERR_UNSUPPORTED;
+    unsigned alpha=!!(g->ddpfSurface.dwFlags&DDPF_ALPHAPIXELS);
+    if (!j19_native_format(d,&g->ddpfSurface,alpha)) return DDERR_INVALIDPIXELFORMAT;
+    unsigned width=g->wWidth,height=g->wHeight,pitch=(unsigned)g->lPitch;
+    if (!width || !height || width>8176 || height>16384 || pitch<4*width ||
+        pitch>65536 || (pitch&3) || g->fpVidMem<65536 ||
+        g->fpVidMem>0x80000000u-((height-1)*pitch+width*4)) return DDERR_INVALIDPARAMS;
+    for (unsigned i=0;i<J19_SURFACES;i++) {
+        const j19_surface *v=d->surfaces+i;
+        j19_system *s=d->render->system+i;
+        if ((v->client==client && v->runtime_id==id) || v->local==l || v->global==g ||
+            (s!=old && s->client==client && (s->local==(ULONG_PTR)l || s->global==(ULONG_PTR)g)))
+            return DDERR_INVALIDOBJECT;
+        if (!s->id && !free_slot) free_slot=s;
+    }
+    if (old) return old->token==g->fpVidMem && old->caps==caps && old->alpha==alpha &&
+        old->width==width && old->height==height && old->pitch==pitch?DD_OK:DDERR_INVALIDOBJECT;
+    if (!free_slot) return DDERR_OUTOFMEMORY;
+    *free_slot=(j19_system){client,id,pid,caps,width,height,pitch,alpha,
+                            (ULONG_PTR)l,(ULONG_PTR)g,g->fpVidMem};
+    return DD_OK;
+}
+
 static DWORD APIENTRY create_ex(DD_CREATESURFACEEXDATA *p)
 {
     j19_device *d=adapter;
@@ -102,13 +166,15 @@ static DWORD APIENTRY create_ex(DD_CREATESURFACEEXDATA *p)
     DD_SURFACE_MORE *more;
     unsigned id;
     if (!p) return 0;
-    if (!d || !d->enabled || d->lost) return HANDLED(p,DDERR_SURFACELOST);
+    if (!d || !d->enabled) return HANDLED(p,DDERR_SURFACELOST);
     if (p->dwFlags) return HANDLED(p,DDERR_UNSUPPORTED); /* no handle swaps */
     if (!(client=p->lpDDLcl) || !client->lpGbl || j19_from_pdev(client->lpGbl->dhpdev)!=d ||
         !(l=p->lpDDSLcl) || !(more=l->lpSurfMore) || !(id=more->dwSurfaceHandle))
         return HANDLED(p,DDERR_INVALIDPARAMS);
-    if (l->ddsCaps.dwCaps&DDSCAPS_SYSTEMMEMORY || more->dwMipMapCount>1)
-        return HANDLED(p,DDERR_UNSUPPORTED);
+    if (l->ddsCaps.dwCaps&DDSCAPS_SYSTEMMEMORY) return HANDLED(p,system_ex(client,l,id));
+    if (d->lost) return HANDLED(p,DDERR_SURFACELOST);
+    if (more->dwMipMapCount>1) return HANDLED(p,DDERR_UNSUPPORTED);
+    if (find_system(client,id)) return HANDLED(p,DDERR_INVALIDOBJECT);
     s=j19_lookup(d,client->lpGbl,l);
     if (!s) return HANDLED(p,DDERR_INVALIDOBJECT);
     if (s->runtime_id) return HANDLED(p,(s->client==client && s->runtime_id==id)?
@@ -143,6 +209,8 @@ static DWORD APIENTRY destroy_local(DD_DESTROYDDLOCALDATA *p)
     for (unsigned i=0;i<J19_SURFACES;i++) {
         j19_surface *s=d->surfaces+i;
         if (s->client==p->pDDLcl && s->owner==pid) j19_d3d_forget(d,s);
+        j19_system *v=d->render->system+i;
+        if (v->client==p->pDDLcl && v->owner==pid) j19_zero(v,sizeof *v);
     }
     return HANDLED(p,DD_OK);
 }
@@ -305,13 +373,51 @@ HRESULT j19_d3d_stretch(j19_device *d,j19_surface *dst,const j19_dd_rect *to,
 {
     if (adapter!=d || !j19_d3d_available(d)) return DDERR_UNSUPPORTED;
     j19_render *r=d->render;
-    if (d->writing || r->pages || r->count) return DDERR_WASSTILLDRAWING;
+    if (d->writing || r->pages || r->uploads || r->count) return DDERR_WASSTILLDRAWING;
     if (!j19_engine_stretch(r->groups,&dst->image,to,&src->image,from,0))
         return DDERR_UNSUPPORTED;
     r->plan[0].kind=J19_DP2_DRAW;
     r->plan[0].target_slot=(unsigned)(dst-d->surfaces);
     d->held=1u<<r->plan[0].target_slot;
     return finish(d,1,render_job(d,0,dst,src,NULL));
+}
+
+/* Snapshot NOW, before any job in this request can be published. Only
+ * tightly bounded private staging pages are ever read by the copy engine. */
+static HRESULT stage_upload(j19_context *c,unsigned i,j19_surface *dst,const j19_system *src)
+{
+    j19_device *d=adapter;
+    j19_render *r=d->render;
+    j19_plan *plan=r->plan+i;
+    const j19_dp2_blt *b=&r->groups[i].first.data.blt;
+    if (!src || src->owner!=c->owner || src->client!=c->client ||
+        (plan->kind==J19_DP2_TEXBLT && !(src->caps&DDSCAPS_TEXTURE))) return DDERR_INVALIDOBJECT;
+    if (src->alpha!=dst->alpha) return DDERR_INVALIDPIXELFORMAT;
+    unsigned width=b->from.right-b->from.left,height=b->from.bottom-b->from.top;
+    unsigned pitch=(4*width+63)&~63u;
+    if (!width || !height || width>8176 || height>16384 || b->from.right>src->width ||
+        b->from.bottom>src->height || width!=b->to.right-b->to.left ||
+        height!=b->to.bottom-b->to.top || b->filter) return DDERR_INVALIDPARAMS;
+    if (pitch*height>d->budget || r->uploads>=J19_EVENTS) return DDERR_OUTOFVIDEOMEMORY;
+    j19_dd_surface image={{0},width,height,pitch,J19_BLT_LINEAR_XRGB8888};
+    HRESULT hr=r->upload(d,src,&b->from,&image);
+    if (image.handle.epoch) r->sources[r->uploads++]=image.handle;
+    if (hr!=DD_OK || !image.handle.epoch) {
+        if (hr==DDERR_SURFACELOST || image.handle.epoch || hr==DD_OK) {
+            d->lost=TRUE;
+            return DDERR_SURFACELOST;
+        }
+        return hr;
+    }
+    if (j19_pt_install(d->table,image.handle)) {
+        d->lost=TRUE;
+        return DDERR_SURFACELOST;
+    }
+    j19_dd_rect to={b->to.left,b->to.top,b->to.right,b->to.bottom};
+    j19_dd_rect from={0,0,width,height};
+    plan->kind=J19_DP2_BLT;
+    return j19_engine_blt(d->arena,&dst->image,&to,&image,&from,0,d->status,
+                          d->submitted+i+1,&plan->job)?DD_OK:DDERR_INVALIDPARAMS;
 }
 
 static HRESULT stage_blt(j19_context *c,unsigned i,j19_surface *dst)
@@ -321,13 +427,20 @@ static HRESULT stage_blt(j19_context *c,unsigned i,j19_surface *dst)
     j19_dp2_group *group=r->groups+i;
     j19_plan *plan=r->plan+i;
     const j19_dp2_blt *b=&group->first.data.blt;
-    j19_surface *src=resource(c,b->source,DDSCAPS_TEXTURE|DDSCAPS_OFFSCREENPLAIN);
+    BOOL tex=plan->kind==J19_DP2_TEXBLT;
+    if (tex && !(dst->caps&DDSCAPS_TEXTURE)) return DDERR_INVALIDOBJECT;
+    if (tex || plan->kind==J19_DP2_SURFACEBLT) {
+        const j19_system *system=find_system(c->client,b->source);
+        if (system || !tex) return stage_upload(c,i,dst,system);
+    }
+    j19_surface *src=resource(c,b->source,tex?DDSCAPS_TEXTURE:DDSCAPS_TEXTURE|DDSCAPS_OFFSCREENPLAIN);
     if (!src || src==dst) return DDERR_INVALIDOBJECT;
     if (src->locked) return DDERR_SURFACEBUSY;
     if (src->alpha!=dst->alpha) return DDERR_INVALIDPIXELFORMAT;
     j19_dd_rect to={b->to.left,b->to.top,b->to.right,b->to.bottom};
     j19_dd_rect from={b->from.left,b->from.top,b->from.right,b->from.bottom};
     if (to.right-to.left==from.right-from.left && to.bottom-to.top==from.bottom-from.top) {
+        plan->kind=J19_DP2_BLT;
         d->held|=1u<<(unsigned)(src-d->surfaces);
         if (!j19_engine_blt(d->arena,&dst->image,&to,&src->image,&from,0,
                             d->status,d->submitted+i+1,&plan->job)) return DDERR_INVALIDPARAMS;
@@ -348,13 +461,14 @@ static HRESULT stage(j19_context *c,unsigned n,unsigned *error)
     HRESULT hr=DDERR_INVALIDPARAMS;
     if (!n) return DD_OK;
     if (n>UINT_MAX-d->submitted) return DDERR_OUTOFMEMORY;
-    if (n>J19_EVENTS || r->pages || r->count) return DDERR_WASSTILLDRAWING;
+    if (n>J19_EVENTS || r->pages || r->uploads || r->count) return DDERR_WASSTILLDRAWING;
     for (unsigned i=0;i<n;i++) {
         hr=DDERR_INVALIDPARAMS;
         j19_dp2_group *group=r->groups+i;
         const j19_dp2_event *e=&group->first;
         j19_plan *plan=r->plan+i;
-        unsigned usage=(e->kind==J19_DP2_BLT || e->kind==J19_DP2_COLORFILL)?
+        BOOL blit=e->kind==J19_DP2_BLT || e->kind==J19_DP2_SURFACEBLT || e->kind==J19_DP2_TEXBLT;
+        unsigned usage=(blit || e->kind==J19_DP2_COLORFILL)?
             DDSCAPS_TEXTURE|DDSCAPS_OFFSCREENPLAIN:DDSCAPS_3DDEVICE;
         j19_surface *target=e->target_handle?resource(c,e->target_handle,usage):c->target;
         *error=e->command_offset;
@@ -383,7 +497,7 @@ static HRESULT stage(j19_context *c,unsigned n,unsigned *error)
             }
             hr=render_job(d,i,target,source,z);
             if (hr!=DD_OK) goto rollback;
-        } else if (e->kind==J19_DP2_BLT) {
+        } else if (blit) {
             hr=stage_blt(c,i,target);
             if (hr!=DD_OK) goto rollback;
         } else if (e->kind==J19_DP2_CLEAR || e->kind==J19_DP2_COLORFILL) {
@@ -432,6 +546,12 @@ static HRESULT decode(j19_context *c,const unsigned char *cmd,unsigned len,
         v->handle=s->runtime_id;
         v->bytes=s->bytes;
         v->data=s->locked || !adapter->render->buffer ? NULL : adapter->render->buffer(adapter,s);
+    }
+    _Static_assert(2*J19_SURFACES<=J19_TARGET_LIMIT,"system and video targets");
+    for (unsigned i=0;i<J19_SURFACES;i++) {
+        const j19_system *s=r->system+i;
+        if (s->id && s->owner==c->owner && s->client==c->client)
+            r->targets[list.target_count++]=(j19_dp2_target){s->id,s->width,s->height,0,J19_TARGET_SYSTEM};
     }
     if (adapter->lost) {
         j19_zero(r->views,sizeof r->views);

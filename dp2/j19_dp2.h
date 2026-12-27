@@ -188,7 +188,8 @@ typedef struct j19_dp2_blt {
     j19_dp2_rect from,to;
 } j19_dp2_blt;
 enum j19_dp2_kind { J19_DP2_DRAW = 1, J19_DP2_CLEAR = 2,
-                    J19_DP2_BLT = 3, J19_DP2_COLORFILL = 4 };
+                    J19_DP2_BLT = 3, J19_DP2_COLORFILL = 4,
+                    J19_DP2_SURFACEBLT = 5, J19_DP2_TEXBLT = 6 };
 typedef struct j19_dp2_event {
     j19_u32 kind, command_offset, target_handle;
     j19_dp2_depth depth;
@@ -230,7 +231,8 @@ int j19_dp2_decode_streams(j19_dp2_context *,const unsigned char *,j19_u32,
  * and height are private, verified allocation metadata. No GPU addresses.
  * A successful call can rebase target_handle to zero once the owner has
  * retained the final target. Each event names its own destination. */
-enum { J19_TARGET_RENDER=0, J19_TARGET_DEPTH, J19_TARGET_IMAGE };
+enum { J19_TARGET_RENDER=0, J19_TARGET_DEPTH, J19_TARGET_IMAGE, J19_TARGET_SYSTEM };
+#define J19_TARGET_LIMIT 16u /* includes source-only system-memory registrations */
 typedef struct j19_dp2_target {
     j19_u32 handle, width, height, busy, role;
 } j19_dp2_target;

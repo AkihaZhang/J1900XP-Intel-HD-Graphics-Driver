@@ -8,7 +8,7 @@ enum {
     INDEXED = 3, RS = 8, TRI = 18, STRIP = 19, ISTRIP = 20, FAN = 21, IFAN = 22, TSS = 25, INDEXED2 = 26,
     VIEWPORT = 28, SETTRANSFORM = 36, CLEAR = 42, SET_VS = 47, STREAM = 49, STREAM_UM = 50, SET_INDICES = 51,
     DRAW = 52, DRAW_INDEXED = 53, SET_PS = 56, DRAW2 = 59, DRAW_INDEXED2 = 60,
-    SET_RT = 41, SCISSOR = 79, STREAM2 = 80, BLT = 81, COLORFILL = 82, SET_RT2 = 85, SET_DS = 86
+    TEXBLT = 38, SET_RT = 41, SCISSOR = 79, STREAM2 = 80, BLT = 81, COLORFILL = 82, SET_RT2 = 85, SET_DS = 86, SURFACEBLT = 96
 };
 enum { PT_LIST = 4, PT_STRIP = 5, PT_FAN = 6 };
 enum { TARGET = 1, ZBUFFER = 2, COMPUTERECTS = 8 };
@@ -290,13 +290,14 @@ static j19_dp2_event *single(sink *dst)
     return event;
 }
 
-static int window(const sink *dst,U handle,const B *rect,j19_dp2_rect *out)
+enum { VIDEO, SYSTEM_SOURCE, EITHER };
+static int window(const sink *dst,U handle,U memory,j19_dp2_rect *out)
 {
     for (U i=0;i<dst->target_count;i++) {
         const j19_dp2_target *t=dst->targets+i;
         if (t->handle!=handle || t->role==J19_TARGET_DEPTH) continue;
+        if (memory!=EITHER && (t->role==J19_TARGET_SYSTEM)!=(memory==SYSTEM_SOURCE)) continue;
         if (t->busy) return J19_DP2_BUFFER_BUSY;
-        *out=(j19_dp2_rect){dword(rect),dword(rect+4),dword(rect+8),dword(rect+12)};
         /* Width/height were validated below INT_MAX. A negative LONG
          * cannot pass these unsigned half-open bounds checks. */
         if (out->left>=out->right || out->top>=out->bottom ||
@@ -306,23 +307,43 @@ static int window(const sink *dst,U handle,const B *rect,j19_dp2_rect *out)
     return J19_DP2_NO_TARGET;
 }
 
+static j19_dp2_rect rectangle(const B *p)
+{
+    return (j19_dp2_rect){dword(p),dword(p+4),dword(p+8),dword(p+12)};
+}
 /* Explicit handles, independent of the current RT, viewport and scissor.
- * Only single-level video-memory surfaces are eligible here. */
+ * Single level only. System-memory surfaces are upload sources only. */
 static int transfer(sink *dst,U op,U pos,const B *p)
 {
-    U fill=op==COLORFILL;
-    U target=dword(p+(fill?0:24)),source=0,filter=0;
-    j19_dp2_rect to,from;
-    int rc=window(dst,target,p+(fill?4:28),&to);
-    if (rc!=J19_DP2_OK) return rc;
-    if (!fill) {
+    U fill=op==COLORFILL,tex=op==TEXBLT;
+    U target=dword(p+(fill||tex?0:24)),source=0,filter=0;
+    j19_dp2_rect to,from={0};
+    int rc;
+    if (tex) {
+        if (!target || dword(p+32)) return J19_DP2_UNSUPPORTED;
+        source=dword(p+4);
+        from=rectangle(p+16);
+        rc=window(dst,source,EITHER,&from);
+        if (rc) return rc;
+        U dx=dword(p+8),dy=dword(p+12);
+        if ((dx|dy)&SIGN) return J19_DP2_BAD_STATE;
+        /* Validated dimensions and signed-positive points cannot wrap. */
+        to=(j19_dp2_rect){dx,dy,dx+(from.right-from.left),dy+(from.bottom-from.top)};
+    } else to=rectangle(p+(fill?4:28));
+    rc=window(dst,target,VIDEO,&to);
+    if (rc) return rc;
+    if (!fill && !tex) {
         source=dword(p);
         filter=dword(p+48);
-        if (dword(p+20) || dword(p+44) || filter>2 || source==target)
+        if (dword(p+20) || dword(p+44) || filter>2 || (op==SURFACEBLT && filter))
             return J19_DP2_UNSUPPORTED;
-        rc=window(dst,source,p+4,&from);
-        if (rc!=J19_DP2_OK) return rc;
+        from=rectangle(p+4);
+        rc=window(dst,source,op==SURFACEBLT?SYSTEM_SOURCE:VIDEO,&from);
+        if (rc) return rc;
+        if (op==SURFACEBLT && (from.right-from.left!=to.right-to.left ||
+            from.bottom-from.top!=to.bottom-to.top)) return J19_DP2_UNSUPPORTED;
     }
+    if (!fill && source==target) return J19_DP2_UNSUPPORTED;
     if (dst->used==dst->capacity) return J19_DP2_CAPACITY;
     if (dst->out) {
         j19_dp2_event *e=single(dst);
@@ -334,7 +355,7 @@ static int transfer(sink *dst,U op,U pos,const B *p)
             e->data.clear.rect=to;
             e->data.clear.planes=TARGET;
         } else {
-            e->kind=J19_DP2_BLT;
+            e->kind=tex?J19_DP2_TEXBLT:op==SURFACEBLT?J19_DP2_SURFACEBLT:J19_DP2_BLT;
             e->data.blt=(j19_dp2_blt){source,filter,from,to};
         }
     }
@@ -648,8 +669,8 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
         count = word(c + at + 2); /* bReserved is explicitly ignored. */
         at += 4;
         if (!count && op != CLEAR) return J19_DP2_BAD_COUNT;
-        if (op==BLT || op==COLORFILL) {
-            U size=op==BLT?52:24;
+        if (op==BLT || op==COLORFILL || op==SURFACEBLT || op==TEXBLT) {
+            U size=op==COLORFILL?24:op==TEXBLT?36:52;
             if (!dst->events) return J19_DP2_UNSUPPORTED;
             if (count>(n-at)/size) return J19_DP2_TRUNCATED;
             for (i=0;i<count;i++,at+=size) {
@@ -879,11 +900,11 @@ static int decode(j19_dp2_context *ctx, U events, const B *commands, U command_b
     dst.buffer_count=buffer_count;
     dst.targets=resources?resources->targets:0;
     dst.target_count=resources?resources->target_count:0;
-    if (dst.target_count>J19_BUFFER_LIMIT || (dst.target_count && !dst.targets))
+    if (dst.target_count>J19_TARGET_LIMIT || (dst.target_count && !dst.targets))
         return J19_DP2_ARGUMENT;
     for (U i=0;i<dst.target_count;i++) {
         const j19_dp2_target *t=dst.targets+i;
-        if (!t->handle || !t->width || !t->height || ((t->width|t->height)&SIGN) || t->role>J19_TARGET_IMAGE)
+        if (!t->handle || !t->width || !t->height || ((t->width|t->height)&SIGN) || t->role>J19_TARGET_SYSTEM)
             return J19_DP2_ARGUMENT;
         for (U j=0;j<i;j++) if (dst.targets[j].handle==t->handle) return J19_DP2_ARGUMENT;
         for (U j=0;j<buffer_count;j++) if (buffers[j].handle==t->handle) return J19_DP2_ARGUMENT;
