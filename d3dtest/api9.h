@@ -51,6 +51,13 @@ static int test_adapter(IDirect3D9 *api, UINT index, HWND wnd)
     line("  VS=0x%08lX PS=0x%08lX MaxTexture=%lux%lu", caps.VertexShaderVersion,
          caps.PixelShaderVersion, caps.MaxTextureWidth, caps.MaxTextureHeight);
     if (!hw_tnl || !hw_raster) suspect = TRUE;
+#ifdef REQUIRE_SHADER_20
+    if ((caps.VertexShaderVersion>>16)!=0xfffe || (caps.VertexShaderVersion&0xffff)<0x0200 ||
+        (caps.PixelShaderVersion>>16)!=0xffff || (caps.PixelShaderVersion&0xffff)<0x0200) {
+        line("  Both vs_2_0 and ps_2_0 capabilities required. Rendering skipped.");
+        goto done;
+    }
+#endif
 
     pp.Windowed = TRUE;
     pp.hDeviceWindow = wnd;

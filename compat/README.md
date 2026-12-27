@@ -1,6 +1,6 @@
 # XP SP2 兼容基线
 
-本项目将 XP SP2 x86 作为最低目标。SP2 与 SP3 分别编译并比较九个交付文件，另外在开发机上检查 **实际 PE 导入表、显式动态入口和系统转发链**。这两种检查不能替代安装、启动和实机运行。
+本项目将 XP SP2 x86 作为最低目标。SP2 与 SP3 分别编译并比较十个交付文件，另外在开发机上检查 **实际 PE 导入表、显式动态入口和系统转发链**。这两种检查不能替代安装、启动和实机运行。
 
 ## 样本
 
@@ -21,6 +21,7 @@
 | j19dd7.exe | 22 | 匹配 | 匹配 |
 | j19d3d.exe | 23 | 匹配 | 匹配 |
 | j19scene.exe | 23 | 匹配 | 匹配 |
+| j19shader.exe | 23 | 匹配 | 匹配 |
 | j19depth.exe | 23 | 匹配 | 匹配 |
 
 文件间同一个 API 会分别计数。两套系统核对了 videoprt.sys、win32k.sys、Win32 库和三种按名称获取的依赖，包括 GetNativeSystemInfo、DirectDrawCreateEx、Direct3DCreate9。对 Wine 的负向探测无需 Windows 提供该符号。已追踪 VideoPortReadRegisterUlong 和 VideoPortZeroMemory 到 NTOSKRNL，以及 GetLastError 到 NTDLL。NTOSKRNL 也检查了 NTKRNLMP。使用系统 DirectX 9.0c 核心，不依赖 D3DX、额外 CRT 或 DX10。[微软的 DirectX 运行库说明](https://learn.microsoft.com/en-us/windows/win32/dxtecharts/directx-setup-for-game-developers#directx-runtime)

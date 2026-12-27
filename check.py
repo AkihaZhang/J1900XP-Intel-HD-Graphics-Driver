@@ -52,7 +52,7 @@ for script in ['compat/check_xp.py','compat/test_chain.py','compat/test_kernel.p
                'tests/test_driver.py','tests/test_blit.py','tests/test_tools.py','tests/test_hal.py',
                'tests/test_ddraw.py','tests/test_stretch.py','tests/test_transfer.py','tests/test_d3dhal.py','tests/test_buffers.py','tests/test_resident.py','tests/test_eu.py',
                'tests/test_screen.py','tests/test_pixel.py','tests/test_groups.py','tests/test_depth.py','tests/test_depth_app.py','tests/test_owner.py','tests/test_upload.py','tests/test_exchange.py','tests/test_decl.py','tests/test_layout.py',
-               'tests/test_combine.py','tests/test_shader.py','tests/test_const.py','tests/test_vs.py',
+               'tests/test_combine.py','tests/test_shader.py','tests/test_const.py','tests/test_vs.py','tests/test_shader_app.py',
                'tests/test_trace.py','tests/test_scene.py','vbecheck/test_vbe.py']:
     run(sys.executable,script)
 inf=Path('build/j19.inf').read_text('ascii')

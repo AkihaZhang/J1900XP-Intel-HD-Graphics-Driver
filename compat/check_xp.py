@@ -10,11 +10,12 @@ import pefile
 
 ROOT=Path(__file__).resolve().parent.parent
 BASELINE=Path(__file__).with_name('xp-exports.json')
-PROJECT=('j19mp.sys','j19disp.dll','j19probe.exe','j19d3d.exe','j19scene.exe','j19depth.exe','j19dd7.exe')
+PROJECT=('j19mp.sys','j19disp.dll','j19probe.exe','j19d3d.exe','j19scene.exe','j19depth.exe','j19shader.exe','j19dd7.exe')
 INTEL=('igxpmp32.sys','igxprd32.dll','igxpgd32.dll','igxpdv32.dll','igxpdx32.dll','igxpco32.dll')
 # Optional probes for Wine are negative environment indicators, not dependencies.
 DYNAMIC={'j19d3d.exe':{'d3d9.dll':{'Direct3DCreate9'}},
          'j19scene.exe':{'d3d9.dll':{'Direct3DCreate9'}},
+         'j19shader.exe':{'d3d9.dll':{'Direct3DCreate9'}},
          'j19depth.exe':{'d3d9.dll':{'Direct3DCreate9'}},
          'j19dd7.exe':{'ddraw.dll':{'DirectDrawCreateEx'}},
          'j19probe.exe':{'kernel32.dll':{'GetNativeSystemInfo'}}}

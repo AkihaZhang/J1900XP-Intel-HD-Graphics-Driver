@@ -54,6 +54,7 @@ def finish(file, native):
         'j19probe.exe':{'kernel32.dll','user32.dll','advapi32.dll','ole32.dll','oleaut32.dll','setupapi.dll'},
         'j19dd7.exe':{'kernel32.dll','user32.dll'},
         'j19scene.exe':{'kernel32.dll','user32.dll'},
+        'j19shader.exe':{'kernel32.dll','user32.dll'},
         'j19depth.exe':{'kernel32.dll','user32.dll'},
         'j19d3d.exe':{'kernel32.dll','user32.dll'}}
     assert imports == permitted[file.name], imports
@@ -106,7 +107,8 @@ for unit, name, entry, lib in [('mini','j19mp.sys','DriverEntry@8','videoprt'),
 (out/'j19.inf').write_bytes(Path('driver/j19.inf').read_text().replace('\n','\r\n').encode('ascii'))
 for unit, sub, dlls in [('probe/j19probe','windows',['setupapi','advapi32','ole32','oleaut32','wbemuuid']),
                          ('d3dtest/j19d3d','console',[]), ('d3dtest/j19scene','console',[]),
-                         ('d3dtest/j19depth','console',[]), ('ddrawtest/j19dd7','console',[])]:
+                         ('d3dtest/j19depth','console',[]), ('d3dtest/j19shader','console',[]),
+                          ('ddrawtest/j19dd7','console',[])]:
     target = out/(Path(unit).name+'.exe')
     run(cc,*common,'-s','-nostdlib','-Wl,--no-insert-timestamp,--entry,_start,--subsystem,'+sub+':5.01',
         '-Wl,--major-os-version,5,--minor-os-version,1',unit+'.c','-o',target,

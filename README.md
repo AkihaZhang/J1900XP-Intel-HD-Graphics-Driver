@@ -20,6 +20,10 @@
 - [Ivy Bridge 魔改驱动线索与技术对照](docs/IVB-VLV.md)记录了原帖后续、两个 Intel 官方包的实测差别以及继续开发 Valleyview 原生实现的理由。
 - [XP 导入与转发检查](compat/README.md)使用 SP2、SP3 服务包的真实导出表建立基线，后续构建遇到未经检查的新依赖会失败。
 
+### main 分支后续进展
+
+新增受限的 [vs_2_0 与 ps_2_0 字节码翻译](dp2/README.md)、顶点与像素常量和 `j19shader.exe`。新工具检查位置与颜色变换。上述硬件指令在离线测试中通过，实际设备仍只提供 GDI 路径。0.3.0 工具包未含此工具。
+
 ## XP SP2 和 SP3
 
 最低目标是 SP2，默认以 SP2 为构建基线。同一套 x86 驱动面向 Windows NT 5.1。构建分别使用 `NTDDI_VERSION=0x05010200` 和 `0x05010300`，并逐字节比较结果。INF 以 [NTx86.5.1 为起点、NTx86.5.2 空段为上限](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-manufacturer-section)。INF 不能区分 XP 的服务包，不建议使用 SP1 或更早的系统。尚未验证 SP2 或 SP3 实机安装。
@@ -68,7 +72,7 @@ python3 -m venv .venv
 
 `verify.py` 依次构建并检查 SP2 与 SP3。需要单次构建时，先执行 `XP_SP=2 .venv/bin/python build.py` 或 `XP_SP=3 .venv/bin/python build.py`，再执行 `.venv/bin/python check.py`。
 
-`build/` 中的 j19mp.sys、j19disp.dll、j19.inf 构成一组。j19probe.exe、j19dd7.exe、j19d3d.exe、j19scene.exe、j19depth.exe、j19vbe.com 是独立工具。`trace.pe`、`trace_dd.pe` 与 `hal.pe` 是测试专用函数容器，不能安装或直接运行。构建脚本校验 x86 目标、子系统版本、校验和、导入库和重定位信息。驱动通过 LLVM-MinGW 的 DDK 头文件和导入库构建，未使用微软原版 XP DDK、Verifier 或 WHQL 工具做验证。项目自带的 NT 图形接口头仅覆盖当前用到的声明。`hal/abi.c` 对关键大小和偏移做编译期检查。
+`build/` 中的 j19mp.sys、j19disp.dll、j19.inf 构成一组。j19probe.exe、j19dd7.exe、j19d3d.exe、j19scene.exe、j19depth.exe、j19shader.exe、j19vbe.com 是独立工具。`trace.pe`、`trace_dd.pe` 与 `hal.pe` 是测试专用函数容器，不能安装或直接运行。构建脚本校验 x86 目标、子系统版本、校验和、导入库和重定位信息。驱动通过 LLVM-MinGW 的 DDK 头文件和导入库构建，未使用微软原版 XP DDK、Verifier 或 WHQL 工具做验证。项目自带的 NT 图形接口头仅覆盖当前用到的声明。`hal/abi.c` 对关键大小和偏移做编译期检查。
 
 `check.py` 运行 C 单元测试和 Unicorn 模拟。设置 `CC` 与 `CHECK_CFLAGS` 可为宿主 C 测试启用 ASan 和 UBSan。它们不检查 Windows 内核。测试中的 BIOS、PCI 资源、MMIO、GDI 和 D3D 接口为构造数据。`tests/test_trace.py` 读取 x86 诊断程序的绘图参数，按一种可能的格式构造 DP2，分配并固定模拟 GPU 区间、生成页表计划，用模拟二维队列执行清屏，再根据渲染目标、视口和顶点数据用 CPU 参考算法画三角形。这条链用于定位格式错误，未连接 XP 真实运行库或 GPU。
 
