@@ -32,6 +32,10 @@ typedef struct {
     PVOID mapping[MAX_MAPPINGS];
     ULONG mapped_mode[MAX_MAPPINGS];
     Mode mode[MAX_MODES];
+    /* The serialized mode queries own this BIOS scratch. Do not put the 1 KiB query
+     * and mode list on the calling thread's kernel stack. */
+    UCHAR vbe[512];
+    USHORT ids[MAX_IDS];
 } Adapter;
 typedef struct {
     VIDEO_PORT_INT10_INTERFACE bios;
@@ -101,8 +105,8 @@ static VOID add_mode(Adapter *a, USHORT id, const UCHAR *b, USHORT version, ULON
 }
 static BOOLEAN enumerate(Adapter *a) {
     Session s;
-    UCHAR buf[512], pair[2];
-    USHORT ids[MAX_IDS], ver;
+    UCHAR *buf=a->vbe,pair[2];
+    USHORT *ids=a->ids,ver;
     ULONG i, n, at, total;
     if (a->count) return TRUE;
     if (!open_session(a, &s, TRUE)) return FALSE;

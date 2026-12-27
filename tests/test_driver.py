@@ -22,7 +22,11 @@ class Image:
     def __init__(self,path):
         self.uc=Uc(UC_ARCH_X86,UC_MODE_32)
         self.uc.mem_map(STOP,0x10000)
-        self.uc.mem_map(MEM,STACK-MEM)
+        # The test callback gets one 4 KiB page including the stdcall frame.
+        # The page below it is unmapped to catch accidental stack growth.
+        # This is a regression budget, not a prediction of XP stack space.
+        self.uc.mem_map(MEM,STACK-MEM-8192)
+        self.uc.mem_map(STACK-4096,4096)
         self.callbacks={}
         self.uc.hook_add(UC_HOOK_CODE,self.invoke,begin=STUB,end=STUB+0xfff)
         image=pefile.PE(str(BIN/path))

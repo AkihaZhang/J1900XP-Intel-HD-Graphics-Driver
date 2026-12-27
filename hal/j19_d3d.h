@@ -25,6 +25,11 @@ typedef struct j19_render {
     HRESULT (*prepare)(j19_device *,const j19_plan *,unsigned);
     unsigned mode, urb_kb, count, pages;
     j19_context contexts[J19_CONTEXTS];
+    /* Decode scratch is private to the serialized callback. The views
+     * expire at the end of decoding. No batch stores a borrowed pointer. */
+    j19_dp2_context next;
+    j19_dp2_buffer views[J19_SURFACES];
+    j19_dp2_target targets[J19_SURFACES];
     j19_gtt_handle state[J19_EVENTS];
     j19_dp2_event events[J19_EVENTS];
     j19_plan plan[J19_EVENTS];

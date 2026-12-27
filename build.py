@@ -3,6 +3,7 @@ from pathlib import Path
 import os, sys
 import subprocess
 import pefile
+from compat.kernel import audit
 
 if not __debug__:
     sys.exit("Use Python without -O so PE validation runs.")
@@ -57,7 +58,7 @@ if sp not in ('2','3'):
 print('Target XP SP'+sp+' x86, NTDDI_VERSION=0x05010'+sp+'00',flush=True)
 common = '-std=c11 -Os -D_WIN32_WINNT=0x0501 -march=i686 -ffreestanding -fno-stack-protector -Wall -Wextra -Werror'.split()
 common += ['-DWINVER=0x0501', '-DNTDDI_VERSION=0x05010'+sp+'00']
-kernel = common + '-Idriver/inc -D_X86_=1 -mno-sse -mno-mmx -mno-stack-arg-probe -fno-builtin -fno-unwind-tables -fno-asynchronous-unwind-tables'.split()
+kernel = common + '-Idriver/inc -D_X86_=1 -mno-sse -mno-mmx -mno-80387 -Wframe-larger-than=1536 -fstack-usage -mno-stack-arg-probe -fno-builtin -fno-unwind-tables -fno-asynchronous-unwind-tables'.split()
 for src in ['dp2/j19_dp2.c','gen7/j19_blt.c','gen7draw/j19_draw.c',
             'gtt/j19_gtt.c','submit/j19_submit.c','gen7draw/j19_target.c','ddraw/j19_dd.c','gen7pipe/j19_pipe.c']:
     obj = out/(Path(src).stem+'.o')
@@ -74,7 +75,7 @@ for src in ['dp2/j19_dp2.c','gen7/j19_blt.c','gen7draw/j19_draw.c',
 hal_objects=[out/(n+'.o') for n in ('j19_gtt','j19_blt','j19_dd','j19_dp2','j19_draw','j19_target','j19_pipe')]
 for src in ['hal/abi.c','hal/j19_hal.c','hal/j19_d3d.c','engine/j19_engine.c','engine/j19_flow.c','engine/j19_port.c']:
     obj=out/(Path(src).stem+'.o')
-    run(cc,*kernel,'-Wframe-larger-than=1536','-c',src,'-o',obj)
+    run(cc,*kernel,'-c',src,'-o',obj)
     hal_objects.append(obj)
 for unit, name, entry, lib in [('mini','j19mp.sys','DriverEntry@8','videoprt'),
                                 ('display','j19disp.dll','DrvEnableDriver@12','win32k')]:
@@ -89,6 +90,7 @@ for unit, name, entry, lib in [('mini','j19mp.sys','DriverEntry@8','videoprt'),
         '/base:0x10000' if mp else '/base:0x100000','/timestamp:0','/out:'+str(out/name),
         obj,res,*([] if mp else hal_objects),libs/('lib'+lib+'.a'))
     finish(out/name,True)
+    audit(out/name,[obj]+([] if mp else hal_objects),tools)
 (out/'j19.inf').write_bytes(Path('driver/j19.inf').read_text().replace('\n','\r\n').encode('ascii'))
 for unit, sub, dlls in [('probe/j19probe','windows',['setupapi','advapi32','ole32','oleaut32','wbemuuid']),
                          ('d3dtest/j19d3d','console',[]), ('d3dtest/j19scene','console',[]),
@@ -120,7 +122,7 @@ with pefile.PE(str(out/'trace_dd.pe')) as test:
 
 # Exercise the same x86 HAL objects. Only this fixture owns synthetic memory
 # and links the CPU queue. There is no fixture entry in the product DLL.
-run(cc,*kernel,'-Wframe-larger-than=1536','-c','tests/hal.c','-o',out/'hal_fixture.o')
+run(cc,*kernel,'-c','tests/hal.c','-o',out/'hal_fixture.o')
 run(tools/'lld-link','/dll','/subsystem:native,5.01','/machine:x86','/nodefaultlib',
     '/entry:fixture@12','/release','/base:0x300000','/timestamp:0','/out:build/hal.pe',
     out/'hal_fixture.o',out/'j19_submit.o',*hal_objects)

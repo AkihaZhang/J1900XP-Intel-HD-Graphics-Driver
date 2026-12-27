@@ -283,13 +283,12 @@ rollback:
 static HRESULT decode(j19_context *c,const unsigned char *cmd,unsigned len,
                       const unsigned char *vb,unsigned bytes,unsigned fvf,unsigned *error)
 {
-    j19_dp2_context next;
+    j19_render *r=adapter->render;
+    j19_dp2_context *next=&r->next;
     HRESULT hr;
     unsigned n;
     int rc;
-    j19_dp2_buffer views[J19_SURFACES];
-    j19_dp2_target targets[J19_SURFACES];
-    j19_dp2_resources list={views,0,targets,0};
+    j19_dp2_resources list={r->views,0,r->targets,0};
     j19_surface *target;
     _Static_assert(J19_SURFACES<=J19_BUFFER_LIMIT,"buffer view capacity");
     for (unsigned i=0;i<J19_SURFACES;i++) {
@@ -297,30 +296,30 @@ static HRESULT decode(j19_context *c,const unsigned char *cmd,unsigned len,
         if (!s->runtime_id || s->client!=c->client ||
             s->owner!=c->owner || j19_lookup(adapter,c->dd,s->local)!=s) continue;
         if (s->caps&DDSCAPS_3DDEVICE) {
-            j19_dp2_target *t=targets+list.target_count++;
+            j19_dp2_target *t=r->targets+list.target_count++;
             t->handle=s->runtime_id;
             t->width=s->image.width;
             t->height=s->image.height;
             t->busy=s->locked;
         }
         if (!s->buffer_kind) continue;
-        j19_dp2_buffer *v=views+list.buffer_count++;
+        j19_dp2_buffer *v=r->views+list.buffer_count++;
         v->kind=s->buffer_kind;
         v->handle=s->runtime_id;
         v->bytes=s->bytes;
         v->data=s->locked || !adapter->render->buffer ? NULL : adapter->render->buffer(adapter,s);
     }
-    j19_copy(&next,&c->dp2,sizeof next);
-    rc=j19_dp2_decode_resources(&next,cmd,len,vb,bytes,fvf,&list,
-                                adapter->render->events,J19_EVENTS,&n,error);
+    j19_copy(next,&c->dp2,sizeof *next);
+    rc=j19_dp2_decode_resources(next,cmd,len,vb,bytes,fvf,&list,r->events,J19_EVENTS,&n,error);
+    j19_zero(r->views,sizeof r->views);
     if (rc==J19_DP2_NO_BUFFER || rc==J19_DP2_NO_TARGET) return DDERR_INVALIDOBJECT;
     if (rc==J19_DP2_BUFFER_BUSY) return DDERR_SURFACEBUSY;
     if (rc==J19_DP2_UNSUPPORTED) return UNPARSED;
     if (rc==J19_DP2_CAPACITY) return DDERR_OUTOFMEMORY;
     if (rc!=J19_DP2_OK) return DDERR_INVALIDPARAMS;
-    if (next.texture.handle && !resource(c,next.texture.handle,DDSCAPS_TEXTURE))
+    if (next->texture.handle && !resource(c,next->texture.handle,DDSCAPS_TEXTURE))
         return DDERR_INVALIDOBJECT;
-    target=next.target_handle?resource(c,next.target_handle,DDSCAPS_3DDEVICE):c->target;
+    target=next->target_handle?resource(c,next->target_handle,DDSCAPS_3DDEVICE):c->target;
     if (!target) return DDERR_INVALIDOBJECT;
     hr=stage(c,n,error);
     if (hr==DD_OK) {
@@ -331,8 +330,8 @@ static HRESULT decode(j19_context *c,const unsigned char *cmd,unsigned len,
             --c->target->refs;
             c->target=target;
         }
-        next.target_handle=0;
-        j19_copy(&c->dp2,&next,sizeof next);
+        next->target_handle=0;
+        j19_copy(&c->dp2,next,sizeof *next);
     }
     return hr;
 }

@@ -1,6 +1,6 @@
 # XP SP2 兼容基线
 
-本项目将 XP SP2 x86 作为最低目标。SP2 与 SP3 分别编译并比较七个交付文件，另外在开发机上检查 **实际 PE 导入表、显式动态入口和系统转发链**。这两种检查不能替代安装、启动和实机运行。
+本项目将 XP SP2 x86 作为最低目标。SP2 与 SP3 分别编译并比较八个交付文件，另外在开发机上检查 **实际 PE 导入表、显式动态入口和系统转发链**。这两种检查不能替代安装、启动和实机运行。
 
 ## 样本
 
@@ -20,12 +20,19 @@
 | j19probe.exe | 37 | 匹配 | 匹配 |
 | j19dd7.exe | 22 | 匹配 | 匹配 |
 | j19d3d.exe | 23 | 匹配 | 匹配 |
+| j19scene.exe | 23 | 匹配 | 匹配 |
 
-文件间同一个 API 会分别计数。两套系统核对了 videoprt.sys、win32k.sys、Win32 库和三处按名称获取的依赖，包括 GetNativeSystemInfo、DirectDrawCreateEx、Direct3DCreate9。对 Wine 的负向探测无需 Windows 提供该符号。已追踪 VideoPortReadRegisterUlong 和 VideoPortZeroMemory 到 NTOSKRNL，以及 GetLastError 到 NTDLL。NTOSKRNL 也检查了 NTKRNLMP。使用系统 DirectX 9.0c 核心，不依赖 D3DX、额外 CRT 或 DX10。[微软的 DirectX 运行库说明](https://learn.microsoft.com/en-us/windows/win32/dxtecharts/directx-setup-for-game-developers#directx-runtime)
+文件间同一个 API 会分别计数。两套系统核对了 videoprt.sys、win32k.sys、Win32 库和三种按名称获取的依赖，包括 GetNativeSystemInfo、DirectDrawCreateEx、Direct3DCreate9。对 Wine 的负向探测无需 Windows 提供该符号。已追踪 VideoPortReadRegisterUlong 和 VideoPortZeroMemory 到 NTOSKRNL，以及 GetLastError 到 NTDLL。NTOSKRNL 也检查了 NTKRNLMP。使用系统 DirectX 9.0c 核心，不依赖 D3DX、额外 CRT 或 DX10。[微软的 DirectX 运行库说明](https://learn.microsoft.com/en-us/windows/win32/dxtecharts/directx-setup-for-game-developers#directx-runtime)
 
 另外核对了 [Ivy Bridge XP 5437](../docs/IVB-VLV.md) 的 igxpmp32.sys、igxprd32.dll、igxpgd32.dll、igxpdv32.dll、igxpdx32.dll、igxpco32.dll，静态依赖分别为 170、25、59、29、30、114 项，均在这两套样本中解析成功。HAL 也核对了 HALMACPI。此结果只涵盖这六个模块的静态依赖和转发关系，不涵盖安装器、媒体组件、运行时按名称加载的私有模块和未公开协议。仓库不包含任何微软、Intel 原始二进制。
 
 [导出快照](xp-exports.json)只记录项目所用名称、直接转发、版本和文件摘要。默认检查会拒绝未纳入快照的直接依赖。新增 GetProcAddress 需同步更新显式依赖清单。缺失、错版、符号不存在、转发闭环都需要解决。导出表不校验 DDI 参数布局、内核调用时机、COM/WMI 注册、厂商私有 ABI、驱动签名、实际加载或硬件行为。
+
+## 内核栈与指令检查
+
+构建时用 Clang 生成各编译单元的栈报告。`compat/kernel.py` 拒绝动态栈帧以及超过 1536 字节的单个静态栈帧，并对最终 SYS 和 DLL 中整个可执行区逐条反汇编、核对原字节。只允许已审核的 x86 整数与字符串指令。GPU 的 EU 机器码存储在数据区，CPU 不执行这些字节。
+
+`tests/test_driver.py` 给 x86 回调测试分配 4 KiB 栈，包含参数和返回地址，紧邻的下一页不映射。这个测试预算只涉及执行过的路径。静态帧报告不合计嵌套调用和系统回调开销，两种检查都不能证明真实 XP 内核有多少可用栈空间。
 
 ## 离线复现
 
