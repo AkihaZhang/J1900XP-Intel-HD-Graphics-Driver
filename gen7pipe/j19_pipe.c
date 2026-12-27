@@ -27,14 +27,14 @@ _Static_assert(J19_PS+(7+4*J19_PS_ALUS+1)*16<=J19_VB && sizeof ps_alu==8*16 &&
                sizeof ps_imm==16 && 64+4*(J19_PS_ALUS-1)<=80 &&
                80+4*(J19_PS_ALUS-1)<=96 && J19_PS_CONSTANTS<=32,
                "programmable PS bounds");
-static U ps_reg(U reg,U mask,const unsigned char *bank)
+static U ps_reg(U reg,U mask,const unsigned char *bank,U c)
 {
     if (reg>=J19_PS_C0) {
         U lower=mask&((1u<<(reg-J19_PS_C0))-1),base=64;
         for (;lower;lower&=lower-1) base+=4;
-        return base;
+        return base+c;
     }
-    return reg==J19_PS_OC0?124:reg==J19_PS_V0?12:bank[reg];
+    return reg==J19_PS_V0?12+c:bank[reg*4+c];
 }
 static void emit_ps(U *p,const j19_dp2_draw *d)
 {
@@ -52,31 +52,37 @@ static void emit_ps(U *p,const j19_dp2_draw *d)
         }
         ++n;
     }
-    unsigned char bank[J19_PS_V0];
-    for (U i=0;i<J19_PS_V0;i++) bank[i]=(unsigned char)(16+i*4);
+    unsigned char bank[4*J19_PS_V0];
+    for (U i=0;i<sizeof bank;i++) bank[i]=(unsigned char)(16+i);
     U next=80;
     for (U i=0;i<ps->count;i++) {
         const j19_ps_alu *a=ps->alu+i;
         U op=a->op&127;
         U index=op==J19_PS_MOV?0:op==J19_PS_ADD?1:op==J19_PS_SUB?2:3;
         const U *inst=ps_alu+4*(index+((a->op&J19_PS_SAT)?4:0));
-        U dest=ps_reg(a->dst,mask,bank),lhs=ps_reg(a->a,mask,bank),rhs=ps_reg(a->b,mask,bank);
+        U dest=a->dst==J19_PS_OC0?124:16+4*(U)a->dst;
         /* Each component becomes an EU instruction. When the horizontal
          * source is also written, keep its original four GRFs live for
          * every read. Only the following operation sees the new vector. */
         if ((a->a==a->dst && a->lhs!=J19_XYZW) ||
             (op!=J19_PS_MOV && a->b==a->dst && a->rhs!=J19_XYZW)) {
             dest=next; next+=4;
-            bank[a->dst]=(unsigned char)dest;
         }
-        for (U c=0;c<4;c++,p+=4) {
-            U x=lhs+((a->lhs>>(c*2))&3),y=rhs+((a->rhs>>(c*2))&3);
+        for (U c=0;c<4;c++) {
+            if (!(a->write&(1u<<c))) continue;
+            U x=ps_reg(a->a,mask,bank,(a->lhs>>(c*2))&3);
+            U y=op==J19_PS_MOV?0:ps_reg(a->b,mask,bank,(a->rhs>>(c*2))&3);
             p[0]=inst[0];
             p[1]=(inst[1]&~(127u<<21))|((dest+c)<<21);
             p[2]=((inst[2]&~(127u<<5))|(x<<5))^((U)(a->neg&1)<<14);
             /* SUB already negates the second source. */
             p[3]=op==J19_PS_MOV?0:((inst[3]&~(127u<<5))|(y<<5))^((U)(a->neg&2)<<13);
+            p+=4;
         }
+        /* Commit the written components together after reading all inputs.
+         * Other components keep their previous physical GRFs. */
+        if (a->dst!=J19_PS_OC0) for (U c=0;c<4;c++)
+            if (a->write&(1u<<c)) bank[4*a->dst+c]=(unsigned char)(dest+c);
     }
     words(p,modulate_ps+11*4,4); /* fixed RT write, SIMD8, EOT */
 }

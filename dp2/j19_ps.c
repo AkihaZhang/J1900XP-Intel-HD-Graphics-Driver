@@ -72,9 +72,10 @@ int j19_ps_compile(const B *code,U bytes,j19_ps *out)
         if (ps.count==J19_PS_ALUS) return 0;
         j19_ps_alu *inst=ps.alu+ps.count++;
         inst->op=(B)tag;
+        inst->write=(B)((d>>16)&15);
         if (d==0x800f0800) inst->dst=J19_PS_OC0;
         else {
-            if ((d&~0x0010000fu)!=0x800f0000 || (d&15)>=12) return 0;
+            if ((d&~0x001f000fu)!=0x80000000 || (d&15)>=12) return 0;
             inst->dst=(B)(d&15);
             if (d&0x00100000) inst->op|=J19_PS_SAT;
         }

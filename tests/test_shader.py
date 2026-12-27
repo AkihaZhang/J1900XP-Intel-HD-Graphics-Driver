@@ -14,9 +14,9 @@ OUT=13
 DEFV=(0x0200001f,0x80000000,0x900f0000)
 TEXLD=(0x0200001f,0x80000000,0xb0030000,0x0200001f,0x90000000,0xa00f0800,
        0x03000042,0x800f0000,0xb0e40000,0xa0e40800)
-# (operation,destination,first source,optional second source,saturate)
-def alu(opcode,dst,a,b=None,sat=False):
-    return opcode,dst,a,b,sat
+# (operation,destination,first source,optional second source,saturate,write mask)
+def alu(opcode,dst,a,b=None,sat=False,mask=15):
+    return opcode,dst,a,b,sat,mask
 
 def read(r):
     return r if isinstance(r,tuple) else (r,'xyzw',False)
@@ -31,8 +31,8 @@ def blob(code,sample=True):
         r,channels,neg=read(r)
         reg=0xa0000000+r-16 if r>=16 else 0x90000000 if r==V else 0x80000000+r
         return reg|(int(neg)<<24)|sum('xyzw'.index(ch)<<(16+i*2) for i,ch in enumerate(channels))
-    for cmd,dst,a,b,sat in code:
-        target=0x800f0000+(0x800 if dst==OUT else dst)+(sat<<20)
+    for cmd,dst,a,b,sat,mask in code:
+        target=0x80000000+(mask<<16)+(0x800 if dst==OUT else dst)+(sat<<20)
         tokens.extend([cmd+((2 if b is None else 3)<<24),target,source(a)])
         if b is not None: tokens.append(source(b))
     return tuple(tokens+[0xffff])
@@ -44,16 +44,21 @@ def drop(h): return op(55,1,h)
 
 def oracle(code,color,texel,constants):
     temps={V:color,0:texel,**constants}
-    for cmd,dst,a,b,sat in code:
-        def value(r):
-            k,channels,neg=read(r)
-            return [temps[k]['xyzw'.index(ch)]*(-1 if neg else 1) for ch in channels]
-        x=value(a)
-        if cmd==1: v=x
-        else:
-            y=value(b)
-            v=[{2:r+s,3:r-s,5:r*s}[cmd] for r,s in zip(x,y)]
-        temps[dst]=[max(0.,min(x,1.)) for x in v] if sat else v
+    for cmd,dst,a,b,sat,mask in code:
+        vec=list(temps.get(dst,[None]*4))
+        for i in range(4):
+            if not mask&(1<<i): continue
+            def value(r):
+                k,channels,neg=read(r)
+                x=temps[k]['xyzw'.index(channels[i])]
+                assert x is not None
+                return -x if neg else x
+            x=value(a)
+            if cmd!=1:
+                y=value(b)
+                x={2:x+y,3:x-y,5:x*y}[cmd]
+            vec[i]=max(0.,min(x,1.)) if sat else x
+        temps[dst]=vec
     return tuple(temps[OUT])
 
 def model(program,texels,colors,sample):
@@ -99,22 +104,24 @@ def assemble(code,sample,constants):
         for i,value in enumerate(values):
             bits=unpack('<I',pack('<f',value))[0]
             text+='mov(8) g%d<1>F 0x%08xF { align1 1Q };\n'%(uniforms[k]+i,bits)
-    regs={**{i:16+4*i for i in range(12)},V:12,OUT:124,**uniforms}
+    bases={**{i:16+4*i for i in range(12)},V:12,OUT:124,**uniforms}
+    regs={i:[base+c for c in range(4)] for i,base in bases.items()}
     spare=80
-    for cmd,dst,a,b,sat in code:
+    for cmd,dst,a,b,sat,mask in code:
         operands=[read(a)]+([] if b is None else [read(b)])
-        target=regs[dst]
+        target=bases[dst]
         if any(src==dst and sw!='xyzw' for src,sw,_ in operands):
             target=spare
             spare+=4
         for c in range(4):
+            if not mask&(1<<c): continue
             name={1:'mov',2:'add',3:'add',5:'mul'}[cmd]+('.sat' if sat else '')
             text+=name+'(8) g%d<1>F'%(target+c)
             for j,(src,sw,neg) in enumerate(operands):
                 sign='-' if neg^(j==1 and cmd==3) else ''
-                text+=' '+sign+'g%d<8,8,1>F'%(regs[src]+'xyzw'.index(sw[c]))
+                text+=' '+sign+'g%d<8,8,1>F'%(regs[src]['xyzw'.index(sw[c])])
             text+=' { align1 1Q };\n'
-        regs[dst]=target
+        regs[dst]=[target+c if mask&(1<<c) else old for c,old in enumerate(regs[dst])]
     text+=base[base.index('sendc(8)'):]
     with tempfile.TemporaryDirectory() as tmp:
         src,dst=Path(tmp)/'ps.asm',Path(tmp)/'ps.bin'
@@ -125,7 +132,7 @@ def assemble(code,sample,constants):
 def check(page,code,sample=True,constants=None):
     constants=constants or {}
     start=0x440
-    end=start+16*((7 if sample else 4)+4*(len(code)+len(constants))+1)
+    end=start+16*((7 if sample else 4)+sum(x[-1].bit_count() for x in code)+4*len(constants)+1)
     assert end<=0x600 and not any(page[end:0x600])
     program=bytes(page[start:end])
     ref=(Path(__file__).resolve().parents[1]/'build/texture.fixture').read_bytes()
@@ -209,6 +216,38 @@ class Shaders(unittest.TestCase):
             invalid.append(program[:i]+(t,)+program[i+1:])
         for bad in invalid:
             assert d.textured(c,make(1,bad))==(UNPARSED,4)
+        d.close()
+
+    def test_masks(self):
+        d,c=setup(D3D)
+        cases=[]
+        for m in range(1,16):
+            # Write only selected channels in an aliased register and use
+            # both old and new components in the next operation.
+            cases.append((alu(1,0,(0,'wzyx',False),mask=m),
+                          alu(2,0,(0,'yzxw',False),V,True,m),
+                          alu(3,0,V,0,False,m),output(0)))
+            if m<15:
+                cases.append((alu(1,11,V,mask=m),alu(5,11,0,V,mask=m^15),output(11)))
+        for i,ch in enumerate('xyzw'):
+            cases.append((alu(1,5,V,mask=1<<i),alu(1,7,(5,ch*4,False)),output(7)))
+        for i in range(0,len(cases),8):
+            group=cases[i:i+8]
+            cmd=TSTART+BIND+b''.join(make(1,blob(x))+use(1)+TTRI+use(0)+drop(1) for x in group)
+            assert d.textured(c,cmd)==(0,0)
+            for j,code in enumerate(group): check(d.plan(j)[0],code)
+            assert not d.step()
+        # Undefined components, empty masks and masked output are rejected
+        # atomically, even after a valid shader and draw in the same packet.
+        bad=[(alu(1,3,V,mask=m),output(3)) for m in range(15)]
+        bad+=[(alu(1,OUT,0,mask=m),) for m in range(15)]
+        bad+=[(alu(1,2,0,mask=1),alu(1,2,(2,'yyyy',False)),output(2)),
+              (alu(1,2,0,mask=1),alu(2,3,V,2),output(3))]
+        prefix=make(3,blob(SIMPLE))+use(3)+TTRI
+        for code in bad:
+            before=d.summary()
+            assert d.textured(c,prefix+make(4,blob(code)))==(UNPARSED,4+len(prefix))
+            assert d.summary()==before and d.textured(c,use(3))==(UNPARSED,4)
         d.close()
 
     def test_lifetime(self):

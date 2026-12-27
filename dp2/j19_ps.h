@@ -9,12 +9,12 @@ enum {
 enum { J19_XYZW=0xe4 };
 typedef struct {
     unsigned char op,dst,a,b;
-    unsigned char lhs,rhs,neg; /* checked selectors, negate bits 0 and 1 */
+    unsigned char lhs,rhs,neg,write; /* selectors, negate bits 0/1, XYZW mask */
 } j19_ps_alu;
 typedef struct {
     unsigned char count,sample,diffuse,defined; /* DEF index + 1, zero for none */
     unsigned literal[4];
-    j19_ps_alu alu[J19_PS_ALUS]; /* full vector writes */
+    j19_ps_alu alu[J19_PS_ALUS];
 } j19_ps;
 typedef struct { unsigned handle; j19_ps program; } j19_shader;
 
@@ -34,10 +34,13 @@ static inline unsigned j19_ps_mask(const j19_ps *p)
     }
     return mask;
 }
-static inline int j19_ps_readable(unsigned index,unsigned live)
+static inline int j19_ps_readable(unsigned index,const unsigned *live,unsigned sw,unsigned write)
 {
-    if (index<=J19_PS_V0) return !!(live&(1u<<index));
-    return index>=J19_PS_C0 && index<J19_PS_C0+J19_PS_CONSTANTS;
+    if (index>=J19_PS_C0) return index<J19_PS_C0+J19_PS_CONSTANTS;
+    if (index>J19_PS_V0) return 0;
+    for (unsigned c=0;c<4;c++) if ((write&(1u<<c)) &&
+        !(live[(sw>>(2*c))&3]&(1u<<index))) return 0;
+    return 1;
 }
 static inline int j19_ps_selector(unsigned s)
 {
@@ -46,28 +49,31 @@ static inline int j19_ps_selector(unsigned s)
     return s==J19_XYZW || s==0 || s==0x55 || s==0xaa || s==0xff ||
            s==0xc9 || s==0xd2 || s==0x1b;
 }
-/* Check again at emission, independently of handle lookup. Every register
+/* Check again at emission, independently of handle lookup. Every source component
  * must be defined before use. The texture prologue loads r0, if present. */
 static inline int j19_ps_valid(const j19_ps *p)
 {
     if (!p->count || p->count>J19_PS_ALUS || p->sample>1 || p->diffuse>1 ||
         p->defined>J19_PS_CONSTANTS || (p->defined && !j19_ps_finite(p->literal))) return 0;
-    unsigned live=p->sample|((unsigned)p->diffuse<<J19_PS_V0);
+    unsigned initial=p->sample|((unsigned)p->diffuse<<J19_PS_V0);
+    unsigned live[4]={initial,initial,initial,initial};
     for (unsigned i=0;i<p->count;i++) {
         const j19_ps_alu *a=p->alu+i;
         unsigned op=a->op&127;
         if (op!=J19_PS_MOV && op!=J19_PS_ADD && op!=J19_PS_SUB && op!=J19_PS_MUL)
             return 0;
-        if (!j19_ps_readable(a->a,live) || !j19_ps_selector(a->lhs) || a->neg>3) return 0;
+        if (!a->write || a->write>15 || !j19_ps_selector(a->lhs) || a->neg>3 ||
+            !j19_ps_readable(a->a,live,a->lhs,a->write)) return 0;
         if (op==J19_PS_MOV) {
             if (a->b || a->rhs || a->neg>1) return 0;
-        } else if (!j19_ps_readable(a->b,live) || !j19_ps_selector(a->rhs) ||
+        } else if (!j19_ps_readable(a->b,live,a->rhs,a->write) || !j19_ps_selector(a->rhs) ||
                    (a->a>=J19_PS_C0 && a->b>=J19_PS_C0 && a->a!=a->b)) return 0;
         if (i+1==p->count) {
-            if (a->dst!=J19_PS_OC0 || a->op!=J19_PS_MOV || a->lhs!=J19_XYZW || a->neg) return 0;
+            if (a->dst!=J19_PS_OC0 || a->op!=J19_PS_MOV || a->lhs!=J19_XYZW ||
+                a->write!=15 || a->neg) return 0;
         } else {
             if (a->dst>=J19_PS_V0) return 0;
-            live|=1u<<a->dst;
+            for (unsigned c=0;c<4;c++) if (a->write&(1u<<c)) live[c]|=1u<<a->dst;
         }
     }
     unsigned slots=p->count;

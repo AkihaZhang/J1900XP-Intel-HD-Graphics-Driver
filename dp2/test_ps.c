@@ -63,6 +63,10 @@ int main(void)
     bad=*code; bad.alu[3].neg=1; CHECK(!j19_ps_valid(&bad));
     bad=*code; bad.alu[3].lhs=0x55; CHECK(!j19_ps_valid(&bad));
     bad=*code; bad.alu[3].rhs=0xe4; CHECK(!j19_ps_valid(&bad));
+    bad=*code; bad.alu[0].write=0; CHECK(!j19_ps_valid(&bad));
+    bad=*code; bad.alu[0].write=16; CHECK(!j19_ps_valid(&bad));
+    bad=*code; bad.alu[0].write=7; CHECK(!j19_ps_valid(&bad)); /* r11.a read later */
+    bad=*code; bad.alu[3].write=7; CHECK(!j19_ps_valid(&bad));
     for (U k=0;k<256;k++) {
         int allowed=k%85==0 || k==0xe4 || k==0x1b || k==0xc9 || k==0xd2;
         bad=*code; bad.alu[0].lhs=(B)k; CHECK(j19_ps_valid(&bad)==allowed);
