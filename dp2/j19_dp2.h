@@ -55,7 +55,7 @@ enum j19_dp2_status {
     J19_DP2_OK, J19_DP2_ARGUMENT, J19_DP2_TRUNCATED, J19_DP2_UNSUPPORTED,
     J19_DP2_BAD_COUNT, J19_DP2_BAD_STATE, J19_DP2_STREAM,
     J19_DP2_VERTEX_RANGE, J19_DP2_CAPACITY, J19_DP2_NO_BUFFER, J19_DP2_BUFFER_BUSY,
-    J19_DP2_NO_TARGET
+    J19_DP2_NO_TARGET, J19_DP2_BAD_DECL
 };
 
 /* Immutable, disjoint, already captured slices. Offsets start at each slice's
@@ -153,12 +153,17 @@ static inline unsigned j19_stage_mode(const j19_dp2_state *s,const j19_dp2_textu
  * the entry binding distinct from SETDEPTHSTENCIL(0), which unbinds it. */
 enum { J19_Z_NONE, J19_Z_ENTRY, J19_Z_HANDLE };
 typedef struct { j19_u32 kind,handle; } j19_dp2_depth;
+/* Per-context fixed-function declarations. Never retain runtime arrays. */
+#define J19_DECL_LIMIT 16u
+typedef struct { j19_u32 handle,fvf; } j19_declaration;
 typedef struct j19_dp2_context {
     j19_u32 width, height, stream_stride;
     j19_u32 target_handle; /* zero refers to the target held at entry */
     j19_dp2_depth depth;
     j19_u32 stream_handle, stream_offset, index_handle, index_stride;
     j19_u32 shader_fvf; /* 0 = supplied by caller, UINT_MAX = explicitly unbound */
+    j19_u32 declaration; /* odd runtime handle, or zero for direct FVF */
+    j19_declaration declarations[J19_DECL_LIMIT];
     j19_dp2_rect viewport;
     j19_dp2_state state;
     j19_dp2_extra extra;

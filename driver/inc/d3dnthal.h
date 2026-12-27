@@ -101,3 +101,6 @@ typedef struct {
     RECTL rSrc;
     DWORD dwFlags;
 } D3DNTHAL_DP2TEXBLT;
+typedef struct { DWORD dwHandle; } D3DNTHAL_DP2VERTEXSHADER;
+typedef struct { DWORD dwHandle,dwNumVertexElements; } D3DNTHAL_DP2CREATEVERTEXSHADERDECL;
+typedef struct { DWORD dwStream,dwDivider; } D3DNTHAL_DP2SETSTREAMSOURCEFREQ;

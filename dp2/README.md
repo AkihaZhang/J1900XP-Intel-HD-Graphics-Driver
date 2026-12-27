@@ -100,3 +100,11 @@ cc -std=c11 -pedantic -Wall -Wextra -Werror -O2 j19_dp2.c test_dp2.c -o test_dp2
 - 平台需验证源仍然有效，按矩形捕获私有副本。驱动在提交前把有效像素逐行复制到只读 DMA 分配，按 64 字节对齐，填充为零。BCS 只读取这些页。缺少捕获服务时不接受系统表面。最后一条作业完成或安全停止以前不会释放上传页。
 
 [上传测试](../tests/test_upload.py)使用独立 x86 夹具检查完整上传数据、源与目标页权限、BCS 到 RCS 的顺序、源指针修改、句柄重用、内存不足和停机重试。系统捕获与完成事件均由模拟平台提供。具体 XP 运行库如何选择上传命令仍待确认。
+
+## D3D9 顶点声明
+
+[创建声明](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2createvertexshaderdecl)时解析 71 后按数量给出的八字节元素。只接受第零条流、默认方法和用法索引零。元素逐项匹配[微软的 FVF 映射](https://learn.microsoft.com/en-us/windows/win32/direct3d9/mapping-fvf-codes-to-a-directx-9-declaration)。允许计数内包含末尾的 D3DDECL_END，绝不扫描到本条记录以外寻找它。
+
+- 每个上下文保存最多 16 个独立声明。奇数句柄属于运行库，偶数为 FVF。[绑定声明 73](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2vertexshader) 支持这两种形式。删除 72 会使使用中的声明失效，必须显式重绑。已生成的三角形保有自己的格式和顶点快照。
+- 76 的零句柄表示使用固定功能顶点处理。95 只支持第零条流正常逐顶点步进。尚未处理实例化、多个流或通用着色器字节码。
+- [x86 测试](../tests/test_decl.py)核对四种布局的声明与旧格式入口生成相同状态和命令。覆盖上下文隔离、容量、句柄重用、错误偏移和提交前失败回滚。

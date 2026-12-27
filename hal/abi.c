@@ -99,3 +99,8 @@ _Static_assert(offsetof(D3DNTHAL_DP2TEXBLT,dwDDSrcSurface)==4, "texture source")
 _Static_assert(offsetof(D3DNTHAL_DP2TEXBLT,pDest)==8, "texture placement");
 _Static_assert(offsetof(D3DNTHAL_DP2TEXBLT,rSrc)==16, "texture rectangle");
 _Static_assert(offsetof(D3DNTHAL_DP2TEXBLT,dwFlags)==32, "texture flags");
+_Static_assert(sizeof(D3DNTHAL_DP2VERTEXSHADER)==4, "decl or shader handle");
+_Static_assert(sizeof(D3DNTHAL_DP2CREATEVERTEXSHADERDECL)==8, "declaration header");
+_Static_assert(offsetof(D3DNTHAL_DP2CREATEVERTEXSHADERDECL,dwNumVertexElements)==4, "element count");
+_Static_assert(sizeof(D3DNTHAL_DP2SETSTREAMSOURCEFREQ)==8, "stream frequency");
+_Static_assert(offsetof(D3DNTHAL_DP2SETSTREAMSOURCEFREQ,dwDivider)==4, "frequency divider");

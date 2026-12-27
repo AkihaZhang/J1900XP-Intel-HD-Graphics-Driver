@@ -8,7 +8,9 @@ enum {
     INDEXED = 3, RS = 8, TRI = 18, STRIP = 19, ISTRIP = 20, FAN = 21, IFAN = 22, TSS = 25, INDEXED2 = 26,
     VIEWPORT = 28, SETTRANSFORM = 36, CLEAR = 42, SET_VS = 47, STREAM = 49, STREAM_UM = 50, SET_INDICES = 51,
     DRAW = 52, DRAW_INDEXED = 53, SET_PS = 56, DRAW2 = 59, DRAW_INDEXED2 = 60,
-    TEXBLT = 38, SET_RT = 41, SCISSOR = 79, STREAM2 = 80, BLT = 81, COLORFILL = 82, SET_RT2 = 85, SET_DS = 86, SURFACEBLT = 96
+    TEXBLT = 38, SET_RT = 41, CREATE_DECL = 71, DELETE_DECL = 72, SET_DECL = 73, SET_FUNC = 76,
+    SCISSOR = 79, STREAM2 = 80, BLT = 81, COLORFILL = 82, SET_RT2 = 85, SET_DS = 86,
+    STREAM_FREQ = 95, SURFACEBLT = 96
 };
 enum { PT_LIST = 4, PT_STRIP = 5, PT_FAN = 6 };
 enum { TARGET = 1, ZBUFFER = 2, COMPUTERECTS = 8 };
@@ -74,10 +76,89 @@ int j19_dp2_init(j19_dp2_context *ctx, U width, U height)
     return J19_DP2_OK;
 }
 
+/* D3DVERTEXELEMENT9, unaligned on the DP2 wire. Accept only the packed
+ * stream-zero formats that have an exact fixed-function representation.
+ * The element count is authoritative. Never scan beyond it for a sentinel. */
+static int element(const B *p,U offset,U type,U usage)
+{
+    return !word(p) && word(p+2)==offset && p[4]==type && !p[5] &&
+        p[6]==usage && !p[7];
+}
+static U declaration_format(const B *p,U count)
+{
+    if (count<2 || count>4) return 0;
+    const B *last=p+(count-1)*8;
+    if (dword(last)==255 && dword(last+4)==17) --count;
+    if (count!=2 && count!=3) return 0;
+    U transformed=element(p,0,3,9);
+    if (!transformed && !element(p,0,2,0)) return 0;
+    U color=transformed?16:12;
+    if (!element(p+8,color,4,10) || (count==3 && !element(p+16,color+4,1,5))) return 0;
+    return (transformed?J19_XYZRHW_DIFFUSE:J19_XYZ_DIFFUSE)|(count==3?0x100:0);
+}
+static j19_declaration *lookup_decl(j19_dp2_context *ctx,U handle)
+{
+    for (U i=0;i<J19_DECL_LIMIT;i++)
+        if (ctx->declarations[i].handle==handle) return ctx->declarations+i;
+    return 0;
+}
+static int declaration(j19_dp2_context *ctx,U op,const B *p,U bytes,U *taken)
+{
+    U header=op==CREATE_DECL?8:4;
+    if (bytes<header) return J19_DP2_TRUNCATED;
+    U h=dword(p);
+    *taken=header;
+    if (op==CREATE_DECL) {
+        U n=dword(p+4);
+        if (n>(bytes-header)/8) return J19_DP2_TRUNCATED;
+        if (!n) return J19_DP2_BAD_COUNT;
+        U fvf=declaration_format(p+header,n);
+        if (!fvf) return J19_DP2_UNSUPPORTED;
+        *taken+=n*8;
+        /* The low bit distinguishes runtime declarations from builtin
+         * FVF codes. A redundant FVF description must agree exactly. */
+        if (!(h&1)) return h==fvf?J19_DP2_OK:J19_DP2_BAD_DECL;
+        if (lookup_decl(ctx,h)) return J19_DP2_BAD_DECL;
+        j19_declaration *slot=lookup_decl(ctx,0);
+        if (!slot) return J19_DP2_CAPACITY;
+        *slot=(j19_declaration){h,fvf};
+    } else if (op==DELETE_DECL) {
+        j19_declaration *slot=lookup_decl(ctx,h);
+        if (!(h&1) || !slot) return J19_DP2_BAD_DECL;
+        if (ctx->declaration==h) {
+            ctx->declaration=0;
+            ctx->shader_fvf=UINT_MAX;
+        }
+        *slot=(j19_declaration){0};
+    } else if (h&1) {
+        const j19_declaration *slot=lookup_decl(ctx,h);
+        if (!slot) return J19_DP2_BAD_DECL;
+        ctx->shader_fvf=slot->fvf;
+        ctx->declaration=h;
+    } else {
+        if (h && !j19_fvf_stride(h)) return J19_DP2_UNSUPPORTED;
+        ctx->shader_fvf=h?h:UINT_MAX;
+        ctx->declaration=0;
+    }
+    return J19_DP2_OK;
+}
+static int valid_declarations(const j19_dp2_context *ctx)
+{
+    int bound=!ctx->declaration;
+    for (U i=0;i<J19_DECL_LIMIT;i++) {
+        const j19_declaration *s=ctx->declarations+i;
+        if (!s->handle && !s->fvf) continue;
+        if (!(s->handle&1) || !j19_fvf_stride(s->fvf)) return 0;
+        if (s->handle==ctx->declaration && s->fvf==ctx->shader_fvf) bound=1;
+        for (U j=0;j<i;j++) if (ctx->declarations[j].handle==s->handle) return 0;
+    }
+    return bound;
+}
+
 static int valid_context(const j19_dp2_context *ctx)
 {
     const j19_dp2_rect *r = &ctx->viewport;
-    return !((ctx->width | ctx->height) & SIGN) &&
+    return valid_declarations(ctx) && !((ctx->width | ctx->height) & SIGN) &&
         ctx->depth.kind<=J19_Z_HANDLE && (ctx->depth.kind==J19_Z_HANDLE)==!!ctx->depth.handle &&
         r->left < r->right && r->top < r->bottom &&
         r->right <= ctx->width && r->bottom <= ctx->height &&
@@ -727,11 +808,31 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
             at += 16;
             continue;
         }
+        if (op==CREATE_DECL || op==DELETE_DECL || op==SET_DECL) {
+            if (!dst->events) return J19_DP2_UNSUPPORTED;
+            for (i=0;i<count;i++) {
+                U taken;
+                rc=declaration(ctx,op,c+at,n-at,&taken);
+                if (rc) return rc;
+                at+=taken;
+            }
+            continue;
+        }
+        if (op==SET_FUNC || op==STREAM_FREQ) {
+            if (!dst->events) return J19_DP2_UNSUPPORTED;
+            U size=op==STREAM_FREQ?8:4;
+            if (count>(n-at)/size) return J19_DP2_TRUNCATED;
+            for (i=0;i<count;i++,at+=size)
+                if (dword(c+at) || (op==STREAM_FREQ && dword(c+at+4)!=1))
+                    return J19_DP2_UNSUPPORTED;
+            continue;
+        }
         if (op == SET_VS || op == SET_PS) {
             if (!dst->events) return J19_DP2_UNSUPPORTED;
             if (count > (n - at) / 4) return J19_DP2_TRUNCATED;
             for (i = 0; i < count; ++i, at += 4) {
                 U handle = dword(c + at);
+                if (op==SET_VS) ctx->declaration=0;
                 if (op == SET_PS) {
                     if (handle) return J19_DP2_UNSUPPORTED;
                 } else if (!handle) {

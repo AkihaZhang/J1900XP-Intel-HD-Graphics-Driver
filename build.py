@@ -79,6 +79,8 @@ for src in ['dp2/j19_dp2.c','gen7/j19_blt.c','gen7draw/j19_draw.c',
     assert {line.split()[-1] for line in refs.splitlines()} == expected, refs
     print(obj, 'checked references')
 
+run(cc,*kernel,'-fsyntax-only','hal/vertex_abi.c')
+
 hal_objects=[out/(n+'.o') for n in ('j19_gtt','j19_blt','j19_dd','j19_dp2','j19_draw','j19_target','j19_pipe')]
 for src in ['hal/abi.c','hal/j19_hal.c','hal/j19_d3d.c','hal/j19_owner.c',
             'hal/j19_exchange.c','engine/j19_engine.c',

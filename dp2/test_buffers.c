@@ -227,6 +227,31 @@ static void uploads(void)
     CHECK(run(cmd,sizeof cmd,0x42,4)==J19_DP2_NO_TARGET);
     resources=NULL;
 }
+static void declarations(void)
+{
+    U cmd[]={OP(71,2),3,2,0,2,12<<16,0x000a0004,
+             5,4,0,0x00090003,16<<16,0x000a0004,20<<16,0x00050001,255,17,
+             OP(73,2),3,5, OP(95,1),0,1, OP(76,1),0, OP(72,2),3,5};
+    CHECK(!j19_dp2_init(&ctx,64,64));
+    for (U n=1;n<sizeof cmd;n++) {
+        CHECK(!j19_dp2_init(&ctx,64,64));
+        int rc=run(cmd,n,0x144,0);
+        CHECK(rc==((n==68 || n==80 || n==92 || n==100)?0:J19_DP2_TRUNCATED));
+    }
+    CHECK(!j19_dp2_init(&ctx,64,64));
+    CHECK(!run(cmd,sizeof cmd,0x144,0) && !ctx.declaration && ctx.shader_fvf==UINT_MAX);
+    for (U i=0;i<J19_DECL_LIMIT;i++) CHECK(!ctx.declarations[i].handle);
+    for (U i=0;i<sizeof cmd/4;i++) for (U bit=0;bit<32;bit++) {
+        CHECK(!j19_dp2_init(&ctx,64,64));
+        cmd[i]^=1u<<bit;
+        (void)run(cmd,sizeof cmd,0x144,0);
+        cmd[i]^=1u<<bit;
+    }
+    CHECK(!j19_dp2_init(&ctx,64,64));
+    CHECK(!run(cmd,80,0x144,0) && ctx.declaration==5 && ctx.shader_fvf==0x144);
+    ctx.declarations[0].handle=5;
+    CHECK(run(cmd+20,12,0x144,0)==J19_DP2_ARGUMENT);
+}
 int main(void)
 {
     for (U size=2;size<=4;size+=2) for (U type=4;type<=6;type++) {
@@ -241,6 +266,7 @@ int main(void)
     destinations();
     blits();
     uploads();
+    declarations();
     printf("PASS: %u guarded DP2 resource decodes, 16/32-bit indices, signed bases, targets and transfers\n",checks);
     return 0;
 }
