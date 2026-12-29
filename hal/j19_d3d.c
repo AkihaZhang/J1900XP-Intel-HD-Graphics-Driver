@@ -283,6 +283,7 @@ static DWORD APIENTRY context_create(D3DNTHAL_CONTEXTCREATEDATA *p)
     c->owner=p->dwPID; c->dd=p->lpDDLcl->lpGbl; c->client=p->lpDDLcl;
     hr=bind_target(c,p->lpDDSLcl,p->lpDDSZLcl);
     if (hr!=DD_OK) { discard(c); return DXRET(p,hr); }
+    if (d->render->reply) c->dp2.queries.epoch=d->flow.epoch;
     p->dwhContext=c->serial=++sequence;
     return DXRET(p,DD_OK);
 }
@@ -516,6 +517,35 @@ rollback:
     return finish(d,n,hr);
 }
 
+/* NEW markers count preceding jobs in the proposed submission. Resolve
+ * them against the adapter's last accepted serial before posting. Only
+ * publish this private state if staging and the initial post succeed. */
+static HRESULT bind_queries(j19_queries *q,unsigned n)
+{
+    if (!q->epoch) return DD_OK;
+    if (q->epoch!=adapter->flow.epoch || adapter->flow.fault ||
+        q->count>J19_QUERY_LIMIT) return DDERR_SURFACELOST;
+    if (n>UINT_MAX-adapter->submitted) return DDERR_OUTOFMEMORY;
+    for (unsigned i=0;i<q->count;i++) {
+        j19_query *v=q->slots+i;
+        if (v->state!=J19_QUERY_NEW) continue;
+        if (v->serial>n) return DDERR_INVALIDPARAMS;
+        v->serial+=adapter->submitted;
+        v->state=J19_QUERY_PENDING;
+    }
+    return DD_OK;
+}
+
+static HRESULT decode_result(int rc)
+{
+    if (rc==J19_DP2_NO_BUFFER || rc==J19_DP2_NO_TARGET || rc==J19_DP2_BAD_DECL ||
+        rc==J19_DP2_BAD_QUERY) return DDERR_INVALIDOBJECT;
+    if (rc==J19_DP2_BUFFER_BUSY) return DDERR_SURFACEBUSY;
+    if (rc==J19_DP2_UNSUPPORTED) return UNPARSED;
+    if (rc==J19_DP2_CAPACITY) return DDERR_OUTOFMEMORY;
+    return rc==J19_DP2_OK?DD_OK:DDERR_INVALIDPARAMS;
+}
+
 /* Decode twice over immutable snapshots, then stage a whole submission.
  * Keep contexts unchanged even if the last page, state or submit fails. */
 static HRESULT decode(j19_context *c,const unsigned char *cmd,unsigned len,
@@ -561,11 +591,7 @@ static HRESULT decode(j19_context *c,const unsigned char *cmd,unsigned len,
     }
     rc=j19_dp2_plan(&c->dp2,next,cmd,len,vb,bytes,fvf,&list,r->groups,J19_EVENTS,&n,error);
     j19_zero(r->views,sizeof r->views);
-    if (rc==J19_DP2_NO_BUFFER || rc==J19_DP2_NO_TARGET || rc==J19_DP2_BAD_DECL) return DDERR_INVALIDOBJECT;
-    if (rc==J19_DP2_BUFFER_BUSY) return DDERR_SURFACEBUSY;
-    if (rc==J19_DP2_UNSUPPORTED) return UNPARSED;
-    if (rc==J19_DP2_CAPACITY) return DDERR_OUTOFMEMORY;
-    if (rc!=J19_DP2_OK) return DDERR_INVALIDPARAMS;
+    if (rc!=J19_DP2_OK) return decode_result(rc);
     if (next->texture.handle && !resource(c,next->texture.handle,DDSCAPS_TEXTURE))
         return DDERR_INVALIDOBJECT;
     target=next->target_handle?resource(c,next->target_handle,DDSCAPS_3DDEVICE):c->target;
@@ -573,6 +599,8 @@ static HRESULT decode(j19_context *c,const unsigned char *cmd,unsigned len,
     j19_surface *z=resolve_z(c,next->depth);
     if (next->depth.kind && !z) return DDERR_INVALIDOBJECT;
     if (z && !same_size(target,z)) return DDERR_INVALIDPARAMS;
+    hr=bind_queries(&next->queries,n);
+    if (hr!=DD_OK) return hr;
     hr=stage(c,n,error);
     if (hr==DD_OK) {
         /* The active target holds a separate reference. In-flight targets
@@ -588,6 +616,76 @@ static HRESULT decode(j19_context *c,const unsigned char *cmd,unsigned len,
     }
     return hr;
 }
+/* Poll calls need no VB. They may retire a prefix of a running batch,
+ * but must never overwrite the pending groups, plans or GPU pages. */
+static HRESULT poll_queries(j19_context *c,const unsigned char *cmd,unsigned n,
+                            unsigned *offset,BOOL busy)
+{
+    j19_queries *q=&adapter->render->next.queries;
+    j19_copy(q,&c->dp2.queries,sizeof *q);
+    int rc=j19_dp2_query_only(q,cmd,n,offset);
+    if (rc==J19_DP2_UNSUPPORTED && busy) {
+        *offset=0;
+        return DDERR_WASSTILLDRAWING;
+    }
+    if (rc) return decode_result(rc);
+    HRESULT hr=bind_queries(q,0);
+    if (hr==DD_OK) j19_copy(&c->dp2.queries,q,sizeof *q);
+    return hr;
+}
+
+/* Only stable HW completion + the expected ring HEAD advances flow.next.
+ * No wrap is permitted after job UINT_MAX. Keep undelivered events pending
+ * and acknowledge them only after the trusted copy succeeds. */
+static HRESULT responses(j19_context *c,D3DNTHAL_DRAWPRIMITIVES2DATA *p)
+{
+    enum { MORE=87, RESPONSE=88 };
+    j19_queries *q=&c->dp2.queries;
+    j19_device *d=adapter;
+    j19_render *r=d->render;
+    unsigned data[2+3*J19_QUERY_LIMIT],ready=0,mask=0;
+    unsigned done=d->flow.next-1;
+    p->dwErrorOffset=0;
+    if (!q->epoch) return DD_OK;
+    if (!r->reply || q->epoch!=d->flow.epoch || d->flow.fault || d->lost ||
+        q->count>J19_QUERY_LIMIT || done>d->submitted) goto lost;
+    for (unsigned i=0;i<q->count;i++)
+        if (q->slots[i].state==J19_QUERY_PENDING && q->slots[i].serial<=done) ++ready;
+    if (!ready) return DD_OK;
+    unsigned space=r->reply(d,c->owner,p->lpDDCommands,p->dwCommandOffset,NULL,0);
+    if (space<8) goto lost;
+    BOOL more=space<8+12*ready;
+    unsigned count=more?(space>=28?(space-16)/12:0):ready;
+    /* Do not ask the runtime for the same unusably small empty buffer in
+     * an unbounded loop. An empty poll has no commands to replay. */
+    if (!count && !p->dwCommandLength) return DDERR_MOREDATA;
+    unsigned n=0;
+    if (count) {
+        data[n++]=RESPONSE|(count<<16);
+        data[n++]=8+count*12;
+        for (unsigned i=0;i<q->count && count;i++) {
+            const j19_query *v=q->slots+i;
+            if (v->state!=J19_QUERY_PENDING || v->serial>done) continue;
+            data[n++]=v->id;
+            data[n++]=sizeof(BOOL);
+            data[n++]=TRUE;
+            mask|=1u<<i;
+            --count;
+        }
+    }
+    if (more) { data[n++]=MORE; data[n++]=8; }
+    if (r->reply(d,c->owner,p->lpDDCommands,p->dwCommandOffset,data,n*4)!=n*4)
+        goto lost;
+    for (unsigned i=0;i<q->count;i++)
+        if (mask&(1u<<i)) q->slots[i].state=J19_QUERY_IDLE;
+    p->dwErrorOffset=n*4;
+    return DD_OK;
+lost:
+    /* Work may already be visible. Never allow a blind retry of it. */
+    d->lost=TRUE;
+    return DDERR_SURFACELOST;
+}
+
 static DWORD APIENTRY draw2(D3DNTHAL_DRAWPRIMITIVES2DATA *p)
 {
     const unsigned char *cmd,*vb=NULL;
@@ -600,11 +698,26 @@ static DWORD APIENTRY draw2(D3DNTHAL_DRAWPRIMITIVES2DATA *p)
     c=context(p->dwhContext);
     if (!c) { p->ddrval=DDERR_INVALIDOBJECT; return BAD_CONTEXT; }
     hr=render_ready(c);
-    if (hr!=DD_OK) return DXRET(p,hr);
+    BOOL busy=hr==DDERR_WASSTILLDRAWING;
+    BOOL poll=c->dp2.queries.epoch && !p->dwVertexLength &&
+        (busy || !p->dwCommandLength || !p->dwVertexType);
+    if (hr!=DD_OK && !(busy && poll)) return DXRET(p,hr);
     /* Single buffering. SWAP and REQ* are hints, never exchange buffers.
      * EXECUTEBUFFER would also require updating the runtime's state array. */
-    if ((p->dwFlags&~0x3du) || !j19_input_stride(p->dwVertexType))
+    if ((p->dwFlags&~0x3du) || (!poll && !j19_input_stride(p->dwVertexType)))
         return DXRET(p,DDERR_UNSUPPORTED);
+    r=adapter->render;
+    if (poll) {
+        if (!p->lpDDCommands || p->dwCommandLength>MAX_CAPTURE ||
+            p->dwCommandOffset>UINT_MAX-p->dwCommandLength) return DXRET(p,DDERR_INVALIDPARAMS);
+        cmd=p->dwCommandLength?r->capture(adapter,J19_COMMANDS,p->lpDDCommands,
+                                         p->dwCommandOffset,p->dwCommandLength):NULL;
+        if (p->dwCommandLength && !cmd) return DXRET(p,DDERR_INVALIDPARAMS);
+        hr=poll_queries(c,cmd,p->dwCommandLength,&offset,busy);
+        if (hr==DD_OK) hr=responses(c,p);
+        else p->dwErrorOffset=p->dwCommandOffset+offset;
+        return DXRET(p,hr);
+    }
     stride=p->dwVertexSize; /* aliases ddrval */
     if (!p->dwCommandLength || !p->lpDDCommands || p->dwCommandLength>MAX_CAPTURE ||
         p->dwCommandOffset>UINT_MAX-p->dwCommandLength ||
@@ -612,7 +725,6 @@ static DWORD APIENTRY draw2(D3DNTHAL_DRAWPRIMITIVES2DATA *p)
         p->dwVertexLength>MAX_CAPTURE/stride) return DXRET(p,DDERR_INVALIDPARAMS);
     bytes=stride*p->dwVertexLength;
     if (p->dwVertexOffset>UINT_MAX-bytes) return DXRET(p,DDERR_INVALIDPARAMS);
-    r=adapter->render;
     cmd=r->capture(adapter,J19_COMMANDS,p->lpDDCommands,p->dwCommandOffset,p->dwCommandLength);
     if (!cmd) return DXRET(p,DDERR_INVALIDPARAMS);
     if (bytes) {
@@ -622,7 +734,8 @@ static DWORD APIENTRY draw2(D3DNTHAL_DRAWPRIMITIVES2DATA *p)
         if (!vb) return DXRET(p,DDERR_INVALIDPARAMS);
     }
     hr=decode(c,cmd,p->dwCommandLength,vb,bytes,p->dwVertexType,&offset);
-    p->dwErrorOffset=hr==DD_OK ? 0:p->dwCommandOffset+offset;
+    if (hr==DD_OK) hr=responses(c,p);
+    else p->dwErrorOffset=p->dwCommandOffset+offset;
     return DXRET(p,hr);
 }
 
@@ -683,7 +796,7 @@ static const GUID ids[]={
     {0x406b2f00,0x3e5a,0x11d1,{0xb6,0x40,0,0xaa,0,0xa1,0xf9,0x6a}}
 };
 enum { QUERY_CAPS8=1, FORMAT_COUNT=2, FORMAT=3, DX_VERSION=4, QUERY_CAPS9=16,
-       QUERY_DDI_VERSION=35 };
+       EXTENDED_MODES=17, QUERY_COUNT=33, QUERY_TYPE=34, QUERY_DDI_VERSION=35 };
 static const GUID info2_id={0xf828169c,0xa8e8,0x11d2,{0xa1,0xf2,0,0xa0,0xc9,0x83,0xea,0xf6}};
 static BOOL guid_is(const GUID *a,const GUID *b)
 {
@@ -695,7 +808,7 @@ static BOOL guid_is(const GUID *a,const GUID *b)
 /* NT runtime-owned in/out buffer. GUID_DDStereoMode shares this GUID.
  * Per DDI, the outer dwExpectedSize is undefined for GetDriverInfo2. Read
  * dwMagic before accessing the rest. Never use reserved fields as input. */
-static DWORD info2(DD_GETDRIVERINFODATA *p)
+static DWORD info2(DD_GETDRIVERINFODATA *p,j19_device *d)
 {
     DDNT_GETDRIVERINFO2DATA *q=p->lpvData;
     unsigned bytes;
@@ -705,6 +818,9 @@ static DWORD info2(DD_GETDRIVERINFODATA *p)
     case DX_VERSION: bytes=sizeof(DDNT_DXVERSION); break;
     case FORMAT_COUNT: bytes=sizeof(DDNT_GETFORMATCOUNTDATA); break;
     case FORMAT: bytes=sizeof(DDNT_GETFORMATDATA); break;
+    case EXTENDED_MODES: bytes=sizeof(DDNT_GETEXTENDEDMODECOUNTDATA); break;
+    case QUERY_COUNT: bytes=sizeof(DDNT_GETD3DQUERYCOUNTDATA); break;
+    case QUERY_TYPE: bytes=sizeof(DDNT_GETD3DQUERYDATA); break;
     case QUERY_CAPS8:
     case QUERY_CAPS9:
     case QUERY_DDI_VERSION:
@@ -719,6 +835,14 @@ static DWORD info2(DD_GETDRIVERINFODATA *p)
         if (v!=0x700 && v!=0x800 && v!=0x900) return HANDLED(p,DDERR_UNSUPPORTED);
     } else if (q->dwType==FORMAT_COUNT) {
         ((DDNT_GETFORMATCOUNTDATA *)q)->dwFormatCount=3;
+    } else if (q->dwType==EXTENDED_MODES) {
+        ((DDNT_GETEXTENDEDMODECOUNTDATA *)q)->dwModeCount=0;
+    } else if (q->dwType==QUERY_COUNT) {
+        ((DDNT_GETD3DQUERYCOUNTDATA *)q)->dwNumQueries=d->render->reply?1:0;
+    } else if (q->dwType==QUERY_TYPE) {
+        DDNT_GETD3DQUERYDATA *query=(DDNT_GETD3DQUERYDATA *)q;
+        if (!d->render->reply || query->dwQueryIndex) return HANDLED(p,DDERR_INVALIDPARAMS);
+        query->QueryType=J19_QUERY_EVENT;
     } else {
         DDNT_GETFORMATDATA *f=(DDNT_GETFORMATDATA *)q;
         DDPIXELFORMAT *pf=&f->format;
@@ -749,7 +873,7 @@ static DWORD APIENTRY driver_info(DD_GETDRIVERINFODATA *p)
     p->dwActualSize=0;
     d=j19_from_pdev(p->dhpdev);
     if (!d || d->lost || !j19_d3d_available(d)) return HANDLED(p,DDERR_CURRENTLYNOTAVAIL);
-    if (guid_is(&info2_id,&p->guidInfo)) return info2(p);
+    if (guid_is(&info2_id,&p->guidInfo)) return info2(p,d);
     if (p->dwExpectedSize && !p->lpvData)
         return HANDLED(p,DDERR_INVALIDPARAMS);
     for (unsigned i=0;i<sizeof ids/sizeof ids[0];i++) {

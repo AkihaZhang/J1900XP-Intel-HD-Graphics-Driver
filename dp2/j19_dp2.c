@@ -11,6 +11,7 @@ enum {
     TEXBLT = 38, SET_RT = 41, CREATE_DECL = 71, DELETE_DECL = 72, SET_DECL = 73,
     CREATE_FUNC = 74, DELETE_FUNC = 75, SET_FUNC = 76,
     SCISSOR = 79, STREAM2 = 80, BLT = 81, COLORFILL = 82, SET_RT2 = 85, SET_DS = 86,
+    CREATE_QUERY = 84, DELETE_QUERY = 90, ISSUE_QUERY = 91,
     STREAM_FREQ = 95, SURFACEBLT = 96
 };
 enum { PT_LIST = 4, PT_STRIP = 5, PT_FAN = 6 };
@@ -230,10 +231,25 @@ static int valid_shaders(const j19_dp2_context *ctx)
     return 1;
 }
 
+static int valid_queries(const j19_queries *q)
+{
+    if (q->count>J19_QUERY_LIMIT || (q->count && !q->epoch)) return 0;
+    U last=0;
+    for (U i=0;i<q->count;i++) {
+        const j19_query *v=q->slots+i;
+        if (v->state==J19_QUERY_PENDING) {
+            if (v->serial<last) return 0;
+            last=v->serial;
+        } else if (v->state!=J19_QUERY_IDLE) return 0;
+        for (U j=0;j<i;j++) if (q->slots[j].id==v->id) return 0;
+    }
+    return 1;
+}
 static int valid_context(const j19_dp2_context *ctx)
 {
     const j19_dp2_rect *r = &ctx->viewport;
-    return valid_shaders(ctx) && valid_declarations(ctx) && !((ctx->width | ctx->height) & SIGN) &&
+    return valid_queries(&ctx->queries) && valid_shaders(ctx) && valid_declarations(ctx) &&
+        !((ctx->width | ctx->height) & SIGN) &&
         ctx->depth.kind<=J19_Z_HANDLE && (ctx->depth.kind==J19_Z_HANDLE)==!!ctx->depth.handle &&
         r->left < r->right && r->top < r->bottom &&
         r->right <= ctx->width && r->bottom <= ctx->height &&
@@ -823,6 +839,56 @@ static int change_target(j19_dp2_context *ctx,const sink *dst,U op,const B *p)
     return J19_DP2_NO_TARGET;
 }
 
+static int query_records(j19_queries *q,U op,U count,const B *c,U n,U *at,U jobs)
+{
+    U size=op==DELETE_QUERY?4:8;
+    if (!q->epoch || (op!=CREATE_QUERY && op!=DELETE_QUERY && op!=ISSUE_QUERY))
+        return J19_DP2_UNSUPPORTED;
+    if (!count) return J19_DP2_BAD_COUNT;
+    if (count>(n-*at)/size) return J19_DP2_TRUNCATED;
+    if (q->count>J19_QUERY_LIMIT) return J19_DP2_BAD_QUERY;
+    for (U k=0;k<count;k++,*at+=size) {
+        U id=dword(c+*at),arg=size==4?0:dword(c+*at+4);
+        U i=0;
+        while (i<q->count && q->slots[i].id!=id) i++;
+        if (op==CREATE_QUERY) {
+            if (arg!=J19_QUERY_EVENT) return J19_DP2_UNSUPPORTED;
+            if (i!=q->count) return J19_DP2_BAD_QUERY;
+            if (i==J19_QUERY_LIMIT) return J19_DP2_CAPACITY;
+            q->slots[q->count++]=(j19_query){id,J19_QUERY_IDLE,0};
+            continue;
+        }
+        if (i==q->count) return J19_DP2_BAD_QUERY;
+        if (op==ISSUE_QUERY) {
+            if (!arg) continue; /* zero flags poll, without a new marker */
+            if (arg!=1) return J19_DP2_BAD_STATE; /* EVENT only takes END */
+        }
+        /* Keep pending responses in issue order. Reissue supersedes any
+         * earlier undelivered result, even at the same job boundary. */
+        for (;i+1<q->count;i++) q->slots[i]=q->slots[i+1];
+        if (op==DELETE_QUERY) q->slots[--q->count]=(j19_query){0,0,0};
+        else q->slots[i]=(j19_query){id,J19_QUERY_NEW,jobs};
+    }
+    return J19_DP2_OK;
+}
+
+int j19_dp2_query_only(j19_queries *q,const B *c,U n,U *offset)
+{
+    U at=0;
+    if (!q || !offset || (n && !c) || !q->epoch || !valid_queries(q)) return J19_DP2_ARGUMENT;
+    while (at<n) {
+        *offset=at;
+        if (n-at<4) return J19_DP2_TRUNCATED;
+        U op=c[at],count=word(c+at+2);
+        if (!count && op!=CLEAR) return J19_DP2_BAD_COUNT;
+        at+=4;
+        int rc=query_records(q,op,count,c,n,&at,0);
+        if (rc) return rc;
+    }
+    *offset=n;
+    return J19_DP2_OK;
+}
+
 static int walk(const B *c, U n, const B *v, U bytes, U stride,
                 j19_dp2_context *ctx, sink *dst, U *offset)
 {
@@ -839,6 +905,12 @@ static int walk(const B *c, U n, const B *v, U bytes, U stride,
         count = word(c + at + 2); /* bReserved is explicitly ignored. */
         at += 4;
         if (!count && op != CLEAR) return J19_DP2_BAD_COUNT;
+        if (op==CREATE_QUERY || op==DELETE_QUERY || op==ISSUE_QUERY) {
+            if (dst->events!=2) return J19_DP2_UNSUPPORTED;
+            rc=query_records(&ctx->queries,op,count,c,n,&at,dst->used);
+            if (rc) return rc;
+            continue;
+        }
         if (op==BLT || op==COLORFILL || op==SURFACEBLT || op==TEXBLT) {
             U size=op==COLORFILL?24:op==TEXBLT?36:52;
             if (!dst->events) return J19_DP2_UNSUPPORTED;

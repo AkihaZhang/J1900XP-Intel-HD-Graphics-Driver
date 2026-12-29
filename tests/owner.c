@@ -16,6 +16,8 @@ static U fault,pid,now,stopped,bad,waits,commits,maps,limit,checks;
 static U aliases[DMA/PAGE],clients[DMA/PAGE];
 static U lengths[4],issuers[4];
 static Byte snaps[4][65536],sys_copy[DMA];
+static Byte answers[65536];
+static U room=65536,writes;
 static U copied,delivered;
 enum { SYSTEM=0x12000000 };
 
@@ -73,6 +75,18 @@ static const Byte *capture(void *p,U who,U kind,const void *token,U off,U n)
     if (i>=4 || (U)token!=0x90000000u+kind || who!=process(p) ||
         who!=issuers[i] || off>lengths[i] || n>lengths[i]-off) return NULL;
     return snaps[i]+off;
+}
+/* Separate live command surface. Model capacity independently of the
+ * submitted length and leave canaries around each returned record. */
+static U reply(void *p,U who,const void *token,U off,const void *data,U n)
+{
+    if (p!=&o || (U)token!=0x90000001 || who!=pid || who!=issuers[0] ||
+        off>room || n>room-off || fault==25) return 0;
+    if (!data) return room-off;
+    if (fault==26) return 0;
+    ++writes;
+    j19_copy(answers+off,data,n);
+    return n;
 }
 /* Only in the fixture. The mock OS owns one bounded user range and
  * verifies the live association before making the packed private copy. */
@@ -161,7 +175,7 @@ static int start(U arg,U *out)
     j19_dma_grant g={(U *)backing,PHYS,0,DMA,EPOCH,J19_MAP_REQUIRED,&o,held};
     j19_aperture m={mmio,sizeof mmio,0x0f318086,EPOCH,J19_WINDOW_REQUIRED,
                     GPU,GPU+RANGE,&o,confirm,barrier};
-    j19_platform host={&o,stage,DMA,process,ticks,expose,hide,capture,snapshot,store,wait,stop};
+    j19_platform host={&o,stage,DMA,process,ticks,expose,hide,capture,snapshot,store,wait,stop,reply};
     j19_layout layout;
     if (arg==2 || arg==16) {
         cfg.pitch=1600; cfg.bpp=2; host.capture=NULL;
@@ -221,6 +235,10 @@ DWORD APIENTRY fixture_owner(U action,U arg,U *out)
         U n=out[0];
         if (!arg || arg>4 || n>65536) return 0;
         j19_copy(snaps[arg-1],out+1,n);
+        if (arg==1) {
+            for (U i=0;i<128;i++) answers[i]=0xcc;
+            j19_copy(answers,out+1,n);
+        }
         lengths[arg-1]=n; issuers[arg-1]=pid;
         return 0x90000000u+arg;
     }
@@ -249,6 +267,12 @@ DWORD APIENTRY fixture_owner(U action,U arg,U *out)
     case 15: now=arg; return 1;
     case 16: return (U)stage;
     case 17: out[0]=copied; out[1]=r->uploads; out[2]=pool.used; out[3]=delivered; return 1;
+    case 18:
+        if (arg>sizeof answers) return 0;
+        room=arg;
+        out[0]=writes;
+        out[1]=(U)snaps[0];
+        return (U)answers;
     default: return 0;
     }
 }

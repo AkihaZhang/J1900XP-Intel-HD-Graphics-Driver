@@ -68,7 +68,7 @@ enum j19_dp2_status {
     J19_DP2_OK, J19_DP2_ARGUMENT, J19_DP2_TRUNCATED, J19_DP2_UNSUPPORTED,
     J19_DP2_BAD_COUNT, J19_DP2_BAD_STATE, J19_DP2_STREAM,
     J19_DP2_VERTEX_RANGE, J19_DP2_CAPACITY, J19_DP2_NO_BUFFER, J19_DP2_BUFFER_BUSY,
-    J19_DP2_NO_TARGET, J19_DP2_BAD_DECL
+    J19_DP2_NO_TARGET, J19_DP2_BAD_DECL, J19_DP2_BAD_QUERY
 };
 
 /* Immutable, disjoint, already captured slices. Offsets start at each slice's
@@ -204,6 +204,18 @@ typedef struct { j19_u32 kind,handle; } j19_dp2_depth;
 /* Per-context fixed-function declarations. Never retain runtime arrays. */
 #define J19_DECL_LIMIT 16u
 typedef struct { j19_u32 handle,fvf; } j19_declaration;
+/* An event marks a boundary between jobs, never a user-provided fence.
+ * Epoch zero disables the entire protocol. IDs are opaque, including 0. */
+#define J19_QUERY_LIMIT 8u
+enum { J19_QUERY_IDLE, J19_QUERY_NEW, J19_QUERY_PENDING, J19_QUERY_EVENT=8 };
+typedef struct { j19_u32 id, state, serial; } j19_query;
+typedef struct {
+    j19_u32 epoch, count;
+    j19_query slots[J19_QUERY_LIMIT];
+} j19_queries;
+/* Operates on private scratch only. A query-only poll is allowed while the
+ * previous batch is running. Discard the scratch on any error. */
+int j19_dp2_query_only(j19_queries *,const unsigned char *,j19_u32,j19_u32 *);
 typedef struct j19_dp2_context {
     j19_u32 width, height, stream_stride;
     j19_u32 target_handle; /* zero refers to the target held at entry */
@@ -223,6 +235,7 @@ typedef struct j19_dp2_context {
     j19_dp2_extra extra;
     j19_dp2_transforms transforms;
     j19_dp2_texture texture;
+    j19_queries queries;
 } j19_dp2_context;
 
 /* Context snapshots are now several KiB. Force an inline integer copy

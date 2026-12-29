@@ -129,6 +129,14 @@ static const Byte *capture(D *d,U kind,const void *token,U start,U size)
         !size || size>65536 || start>UINT_MAX-size) return NULL;
     return p->capture(p->cookie,pid,kind,token,start,size);
 }
+static U reply(D *d,U pid,const void *token,U offset,const void *data,U bytes)
+{
+    j19_platform *p=&owner(d)->host;
+    if (!pid || pid!=process(d) || !token || (!data)!=(!bytes) ||
+        bytes>8+12*J19_QUERY_LIMIT || offset>UINT_MAX-bytes) return 0;
+    U n=p->reply(p->cookie,pid,token,offset,data,bytes);
+    return n<=UINT_MAX-offset?n:0;
+}
 static BOOL acquire_page(D *d,H *h)
 {
     return j19_pool_new(owner(d)->pool,J19_DMA_BATCH,J19_DRAW_STORAGE,h);
@@ -292,7 +300,10 @@ BOOL j19_owner_prepare(O *o,j19_pool *pool,const j19_aperture *m,H scratch,
         j19_render *r=d->render=&o->render;
         r->mode=c->constant_mode; r->urb_kb=c->urb_kb;
         r->acquire=acquire_page; r->release=release_page; r->prepare=prepare;
-        if (d->bpp==4) { r->buffer=buffer; r->capture=capture; }
+        if (d->bpp==4) {
+            r->buffer=buffer; r->capture=capture;
+            if (h->reply) r->reply=reply;
+        }
     }
     d->exchange.release=release_transfer;
     if (h->snapshot) d->exchange.upload=upload;

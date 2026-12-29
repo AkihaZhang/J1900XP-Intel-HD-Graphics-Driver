@@ -44,6 +44,13 @@ typedef struct {
     /* Idempotent stop. Retain the leases and keep BAR access valid until
      * j19_owner_close succeeds, even after a failure. */
     BOOL (*stop)(void *,unsigned epoch);
+    /* Optional query responses. Resolve only a live runtime command
+     * surface owned by this PID. Probe (NULL,0) returns available bytes
+     * from offset, independent of input length. Before copying, revalidate
+     * the same identity, process, range and write permission. Return bytes
+     * synchronously, zero on failure. Never write the immutable capture. */
+    unsigned (*reply)(void *,unsigned pid,const void *token,unsigned offset,
+                      const void *data,unsigned bytes);
 } j19_platform;
 
 typedef struct {

@@ -36,3 +36,14 @@
 - [联调测试](../tests/test_exchange.py) 从模拟 TAIL 写入取得两条环的实际命令，解析 GGTT，重建复制和单个索引绘制场景。图像经上述回读路径送回 x86 测试程序。测试用 CPU 模型仅存在于测试目录。
 
 [GetRenderTargetData](https://learn.microsoft.com/en-us/windows/win32/api/d3d9/nf-d3d9-idirect3ddevice9-getrendertargetdata) 在此回放中由模拟运行库转换为同步复制。XP 运行库是否按这一路径请求回读、应用映射及真实 DMA 读写均未验证。
+
+## Direct3D 9 事件查询
+
+带有命令缓冲区写回服务的离屏后端通过 GetDriverInfo2 的 33、34 号请求枚举一种查询 `D3DQUERYTYPE_EVENT`。没有该服务时返回零种。扩展显示模式数量为零。仍不提供完整 DX9 能力表、DDI 版本或遮挡查询。真实设备没有连接这些回调。
+
+- 每个上下文有八个独立的查询槽，作用域同时受进程和设备代次限制。解码器把 [ISSUE_END](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2issuequery) 对应到同一批命令中此前产生的最后一笔作业。只有提交成功才保存序号。同一查询重新发出后，原先未交付的结果作废。
+- 从完成页连续读取相同的序号、代次，并确认对应的 HEAD 到达已发布的 TAIL 后，调度器才更新进度。单次非阻塞轮询最多推进一笔作业。早期的 BCS 事件可以先于后面的 RCS 事件返回。空批次不会生成硬件作业。
+- 按[响应头](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2response)和[查询记录](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dhal/ns-d3dhal-_d3dhal_dp2responsequery)的约定写入 `BOOL TRUE`。成功时 `dwErrorOffset` 是返回的字节数。空间不足时保留剩余响应，以 RESPONSECONTINUE 请求空命令缓冲区。空缓冲区依然太小则返回 DDERR_MOREDATA，避免无进展地反复请求。
+- 平台服务独立核实当前进程、命令表面的可写范围和实际容量，不能把输入字节数当作整个缓冲区大小。写回异常可能发生在作业已经提交之后，必须停止该设备的新提交。当前仅[模拟平台](../tests/owner.c)提供此服务。实际 XP 运行库的轮询、分段响应和非零起始偏移仍待核对。
+
+[分组测试](../dp2/test_query.c)按不同三角形数量和未对齐地址核对作业边界。[x86 测试](../tests/test_query.py)覆盖交错引擎、记录迟到、多个上下文、重复发出、删除、返回区边界、超时和停机。完成页、系统对象和寄存器均为模拟数据。

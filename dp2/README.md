@@ -145,3 +145,7 @@ cc -std=c11 -pedantic -Wall -Wextra -Werror -O2 j19_dp2.c j19_ps.c j19_vs.c test
 [解析器](j19_vs.c)接受 v0 位置、v1 颜色和可选 v2 纹理坐标。必须显式选用匹配的 XYZ 布局。位置可直接写入 oPos，也可用一条 [m4x4](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/m4x4---vs) 或四条独立 dp4 指令生成。颜色直接写入 oD0，纹理坐标直接写入 oT0。未实现任意寄存器映射、光照、变形、骨骼蒙皮或流程控制。
 
 [x86 测试](../tests/test_vs.py)用非对称矩阵验证行序、透视 W、常量边界、两条 SIMD4 顶点、函数切换、句柄重用和与像素程序同时启用。宿主测试覆盖全部 256 个 m4x4 起始寄存器、逐位修改和非对齐输入。
+
+## 事件查询命令
+
+在具有写回服务的私有 HAL 上下文中，`j19_dp2_plan` 支持 CREATEQUERY（84）、DELETEQUERY（90）和 ISSUEQUERY（91）。仅处理 EVENT 类型。标记计数对应已经生成的作业组，不能从三角形数量、命令字节数或用户提交的 ID 推导硬件完成状态。新的标记在私有临时区中等待 [HAL](../hal/README.md#direct3d-9-事件查询) 绑定。应用提交的 RESPONSEQUERY、RESPONSECONTINUE、BEGIN 和其他查询类型均不被接受。单独的查询流或空轮询无需顶点输入。

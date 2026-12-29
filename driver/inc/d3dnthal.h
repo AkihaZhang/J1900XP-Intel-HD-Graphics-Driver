@@ -81,7 +81,28 @@ typedef struct {
     DDNT_GETDRIVERINFO2DATA gdi2;
     DWORD dwDXVersion, dwReserved;
 } DDNT_DXVERSION;
+typedef struct {
+    DDNT_GETDRIVERINFO2DATA gdi2;
+    DWORD dwModeCount, dwReserved;
+} DDNT_GETEXTENDEDMODECOUNTDATA;
+typedef struct {
+    DDNT_GETDRIVERINFO2DATA gdi2;
+    DWORD dwNumQueries;
+} DDNT_GETD3DQUERYCOUNTDATA;
+typedef struct {
+    DDNT_GETDRIVERINFO2DATA gdi2;
+    union { DWORD dwQueryIndex, QueryType; };
+} DDNT_GETD3DQUERYDATA;
 /* Wire format checks only. DP2 input may be unaligned. */
+typedef struct { DWORD dwQueryID,QueryType; } D3DNTHAL_DP2CREATEQUERY;
+typedef struct { DWORD dwQueryID; } D3DNTHAL_DP2DELETEQUERY;
+typedef struct { DWORD dwQueryID,dwFlags; } D3DNTHAL_DP2ISSUEQUERY;
+typedef struct {
+    BYTE bCommand,bReserved;
+    WORD wStateCount;
+    DWORD dwTotalSize;
+} D3DNTHAL_DP2RESPONSE;
+typedef struct { DWORD dwQueryID,dwSize; } D3DNTHAL_DP2RESPONSEQUERY;
 typedef struct {
     DWORD dwSource;
     RECTL rSource;

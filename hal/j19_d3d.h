@@ -15,6 +15,10 @@ typedef struct j19_render {
     /* Resolve a token to a trusted immutable copy. Never use it as an address.
      * All returned copies must stay stable until the callback returns. */
     const unsigned char *(*capture)(j19_device *,unsigned,const void *,unsigned,unsigned);
+    /* Optional. A NULL data probe returns the verified writable bytes at
+     * offset. A write revalidates and returns the exact bytes copied. */
+    unsigned (*reply)(j19_device *,unsigned pid,const void *,unsigned offset,
+                      const void *data,unsigned bytes);
     /* Last complete private copy, zero at creation. Capture on Unlock
      * after revoking any writable alias. Stable for both decode passes. */
     const unsigned char *(*buffer)(j19_device *,j19_surface *);

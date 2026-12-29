@@ -32,6 +32,7 @@ for test, sources in {
              'gen7pipe/j19_pipe.c','gen7pipe/test_pipe.c'],
     'buffers': ['dp2/j19_dp2.c','dp2/test_buffers.c'],
     'groups': ['dp2/j19_dp2.c','dp2/test_groups.c'],
+    'query': ['dp2/j19_dp2.c','dp2/test_query.c'],
     'vertex_function': ['dp2/j19_vs.c','dp2/test_vs.c'],
     'shader': ['dp2/j19_dp2.c','dp2/test_ps.c'],
     'dp2': ['dp2/j19_dp2.c','dp2/test_dp2.c'],
@@ -51,7 +52,7 @@ if os.environ.get("J19_GENXML"):
 for script in ['compat/check_xp.py','compat/test_chain.py','compat/test_kernel.py','preflight/test_preflight.py',
                'tests/test_driver.py','tests/test_blit.py','tests/test_tools.py','tests/test_hal.py',
                'tests/test_ddraw.py','tests/test_stretch.py','tests/test_transfer.py','tests/test_d3dhal.py','tests/test_buffers.py','tests/test_resident.py','tests/test_eu.py',
-               'tests/test_screen.py','tests/test_pixel.py','tests/test_groups.py','tests/test_depth.py','tests/test_depth_app.py','tests/test_owner.py','tests/test_upload.py','tests/test_exchange.py','tests/test_decl.py','tests/test_layout.py',
+               'tests/test_screen.py','tests/test_pixel.py','tests/test_groups.py','tests/test_depth.py','tests/test_depth_app.py','tests/test_owner.py','tests/test_query.py','tests/test_upload.py','tests/test_exchange.py','tests/test_decl.py','tests/test_layout.py',
                'tests/test_combine.py','tests/test_shader.py','tests/test_const.py','tests/test_vs.py','tests/test_shader_app.py','tests/test_texture_app.py',
                'tests/test_trace.py','tests/test_scene.py','vbecheck/test_vbe.py']:
     run(sys.executable,script)
