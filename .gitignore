@@ -1,4 +1,5 @@
 /build/
+/outputs/
 .venv/
 __pycache__/
 *.pyc
@@ -13,11 +14,12 @@ __pycache__/
 *.zip.part
 *.log
 .DS_Store
-j19probe*.txt
-j19d3d*.txt
-j19scene*.txt
-j19depth*.txt
-j19shader*.txt
-j19tex*.txt
-j19dd7*.txt
-J19VBE*.TXT
+# XP and DOS reports copied from FAT may change case on a Linux host.
+[jJ]19[pP][rR][oO][bB][eE]*.[tT][xX][tT]
+[jJ]19[dD]3[dD]*.[tT][xX][tT]
+[jJ]19[sS][cC][eE][nN][eE]*.[tT][xX][tT]
+[jJ]19[dD][eE][pP][tT][hH]*.[tT][xX][tT]
+[jJ]19[sS][hH][aA][dD][eE][rR]*.[tT][xX][tT]
+[jJ]19[tT][eE][xX]*.[tT][xX][tT]
+[jJ]19[dD][dD]7*.[tT][xX][tT]
+[jJ]19[vV][bB][eE]*.[tT][xX][tT]
