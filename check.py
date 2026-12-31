@@ -50,7 +50,7 @@ for test, sources in {
     run(target,*fixtures)
 if os.environ.get("J19_GENXML"):
     run(sys.executable,"tests/check_genxml.py",os.environ["J19_GENXML"],*engine_fixtures)
-for script in ['compat/check_xp.py','compat/test_chain.py','compat/test_kernel.py','preflight/test_preflight.py',
+for script in ['compat/check_xp.py','compat/test_chain.py','compat/test_kernel.py','preflight/test_preflight.py','preflight/test_reports.py',
                'tests/test_driver.py','tests/test_blit.py','tests/test_tools.py','tests/test_hal.py',
                'tests/test_ddraw.py','tests/test_stretch.py','tests/test_transfer.py','tests/test_d3dhal.py','tests/test_buffers.py','tests/test_resident.py','tests/test_eu.py',
                'tests/test_screen.py','tests/test_pixel.py','tests/test_groups.py','tests/test_depth.py','tests/test_depth_app.py','tests/test_owner.py','tests/test_query.py','tests/test_upload.py','tests/test_exchange.py','tests/test_decl.py','tests/test_layout.py',
