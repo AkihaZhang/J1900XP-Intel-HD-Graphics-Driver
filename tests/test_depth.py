@@ -232,4 +232,66 @@ class DepthTests(unittest.TestCase):
         assert d.draw(c,op(42,0,10,0,0,0),b'')==(UNPARSED,4)
         d.close()
 
+    def test_format_enum_and_rejection_contract(self):
+        from uuid import UUID
+        from test_driver import IN
+        from test_hal import INFO
+        from test_d3dhal import TABLE
+        from test_owner import Board
+        guid=UUID('f828169c-a8e8-11d2-a1f2-00a0c983eaf6').bytes_le
+        def info2(d,kind,n,index=0):
+            original=word(0xabcd,0xffffffff,kind,n,index,0x900)+b'\xcc'*48
+            d.put(TABLE,original)
+            d.put(IN,word(d.pdev,44,0)+guid+word(0,TABLE,0xcccccccc,1))
+            assert d.call(d.gdi,IN)==1
+            return d.get(IN+36,2)
+        for cls,expected_queries in ((Depth,0),(Board,1)):
+            d=cls()
+            assert d.get(INFO+84)[0]&1==0  # no DDCAPS_3D
+            assert info2(d,2,24)==(24,0) and d.get(TABLE+16,1)==(3,)
+            assert info2(d,3,52,2)==(52,0)
+            fields=d.get(TABLE+16,9)
+            assert fields==(2,32,0x200000,80,0,0xc0,0,0,0)
+            # Raw enumerated DDPF_D3DFORMAT must be rejected by both CanCreate and Create.
+            enum_pf=fields[1:9]
+            assert d.z(0,pf=enum_pf)==dd(145)
+            assert d.stats()[0]==0 and d.stats()[3]==0
+            # Missing DDSD_PIXELFORMAT on Z16 must be rejected consistently.
+            d.desc(64,64,Z16)
+            d.put(DESC+4,word(0x1007))
+            can_hr=d.request(d.d[7],12,GLOBAL,DESC,1,-1,0)
+            l,g=obj(0),obj(0)+64
+            d.put(l,word(g,0,Z16)+bytes(52))
+            d.put(g,bytes(24)+word(64,64)+bytes(44))
+            d.put(DESC+128,word(l))
+            cr_hr=d.request(d.d[3],16,GLOBAL,DESC,DESC+128,1,-1,0)
+            assert can_hr==cr_hr==dd(145) and d.stats()[0]==0 and d.stats()[3]==0
+            # Bad depth pixel formats and invalid caps combinations.
+            bad_pfs=(
+                (32,0x4400,0,16,0,0xffff,0,0),    # DDPF_ZBUFFER | DDPF_STENCILBUFFER
+                (32,0x400,80,16,0,0xffff,0,0),    # non-zero dwFourCC
+                (32,0x400,0,24,0,0xffff,0,0),     # wrong bit depth 24
+                (32,0x400,0,32,0,0xffff,0,0),     # wrong bit depth 32
+                (32,0x400,0,16,0,0x00ffffff,0,0), # wrong Z mask
+                (32,0x400,0,16,0,0xff00,0,0),     # partial Z mask
+                (32,0x400,0,16,8,0xffff,0xff,0),  # stencil depth/mask
+                (32,0x400,0,16,0,0xffff,0,0xff000000),  # alpha mask
+            )
+            for bad in bad_pfs:
+                assert d.z(0,pf=bad)==dd(145)
+                assert d.stats()[0]==0 and d.stats()[3]==0
+            for bad_caps in (Z16|RT,Z16|0x5000,Z16|0x40):
+                assert d.z(0,caps=bad_caps)==UNSUPPORTED
+                assert d.stats()[0]==0 and d.stats()[3]==0
+            # Subsequent valid Z16 creation (with LOCALVIDMEM) still succeeds and frees cleanly.
+            assert d.z(0,64,64,caps=Z16|0x10000000)==0
+            assert d.stats()[0]==1 and d.stats()[3]>0
+            assert not d.destroy(0)
+            assert d.stats()[0]==0 and d.stats()[3]==0
+            # Distinguish hal.pe (no reply -> 0 queries) vs owner.pe (reply -> 1 query).
+            assert info2(d,33,20)==(20,0) and d.get(TABLE+16,1)==(expected_queries,)
+            for forbidden in (1,16,35):
+                assert info2(d,forbidden,32)==(0,dd(40))
+            d.close()
+
 if __name__=='__main__': unittest.main(verbosity=2)
