@@ -16,7 +16,7 @@ typedef struct {
 typedef struct {
     j19_aperture map;
     j19_pool *pool;
-    unsigned state;
+    unsigned state,constant_mode;
     j19_page_table table;
     j19_port port;
     const j19_flow *flow;

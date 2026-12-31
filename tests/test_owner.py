@@ -41,6 +41,9 @@ class Binding:
         return self.get(obj(i)+72)[0]
 
 class Board(Binding,Depth): pass
+class Relative(Board):
+    def control(self,action,arg=0):
+        return super().control(action,33 if action==0 and arg==32 else arg)
 class Indexed(Binding,Buffers): pass
 class RGB(Binding,Hal):
     def __init__(self,bpp,stretch=True):
@@ -139,18 +142,54 @@ class OwnerTest(unittest.TestCase):
             assert driver(capture.record,Board)==reference()
 
     def test_bootstrap(self):
-        for fault in (11,14,15,16,17,18,19,20,27):
+        for fault in (11,14,15,16,17,18,19,20,27,28,29,30):
             d=Board.__new__(Board)
             Image.__init__(d,'owner.pe')
             d.control(4,fault)
             assert not d.control(0,32)
             assert not d.report()[7]
-            if fault in (11,16,20):
+            if fault in (11,16,20,28,29,30):
                 assert d.report()[6]>1
                 d.control(4,5)
                 assert not d.control(11)
             d.control(4,0)
             d.finish()
+
+    def test_constant_addressing(self):
+        for board in (Board,Relative):
+            d=board()
+            c=d.new()
+            assert d.draw(c,STATES+TRI)==(0,0)
+            ptr=d.control(7,0)+4
+            base=d.get(ptr+4464)[0]
+            expected=(base if board is Board else 0)|0x201
+            packet=(0x78150005,6,0,expected,0,0,0)
+            assert d.get(ptr+4096+24*4,7)==packet
+            # Also verify the packet in the uploaded, GPU-visible batch.
+            addr=d.get(d.control(8,0)+24)[0]
+            assert addr==base+4096
+            batch=d.get(d.gpu(addr,1),256)
+            start=batch.index(packet[0])
+            assert batch[start:start+7]==packet
+            assert not d.step(1)
+            d.close()
+
+    def test_addressing_change(self):
+        # An external mode change between BCS and RCS must prevent the
+        # second TAIL publication. Do not repair another owner's registers.
+        for reg,value in ((0x229c,512),(0x2229c,512),(0x209c,0x4100),(0x2209c,256),
+                          (0x20c0,0xe0),(0x220c0,32),(0x209c,0),(0x20c0,0x40),
+                          (0x20c0,0x80),(0x2229c,0xffffffff)):
+            d=Board()
+            c=d.new()
+            assert d.draw(c,STATES+CLEAR+TRI)==(0,0)
+            assert d.get(d.bar+0x22030)[0] and d.control(12)
+            old=d.get(d.bar+reg)[0]
+            d.put(d.bar+reg,word(value))
+            assert d.status(0)==LOST
+            assert not d.get(d.bar+0x2030)[0] and d.get(d.bar+reg)[0]==value
+            d.put(d.bar+reg,word(old))
+            d.close()
 
     def test_forcewake_fifo(self):
         # The first group is already running. Do not let an apparent

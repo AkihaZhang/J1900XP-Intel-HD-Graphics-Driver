@@ -190,6 +190,7 @@ static int start(U arg,U *out)
         cfg.pitch=1600; cfg.bpp=2; host.capture=NULL;
         if (arg==16) cfg.urb_kb=0;
     }
+    else if (arg==33) cfg.constant_mode=J19_CONSTANT_RELATIVE;
     else if (arg!=32) return 0;
     pid=77;
     if (j19_gtt_init(&arena,EPOCH,GPU,RANGE) || !j19_pool_open(&pool,&arena,&g) ||
@@ -203,6 +204,11 @@ static int start(U arg,U *out)
     if (fault==19) m.bytes/=2;
     mmio[0x130090/4]=mmio[0x130094/4]=1;
     mmio[0x120008/4]=21;
+    mmio[0x209c/4]=1u<<14;
+    mmio[0x20c0/4]=arg==33?0x80:0xc0;
+    if (fault==28) mmio[0x20c0/4]^=0x40;
+    if (fault==29) mmio[0x2229c/4]=1u<<9;
+    if (fault==30) mmio[0x229c/4]=1u<<9;
     if (!j19_gt_begin(&m)) return 0;
     if (!j19_owner_prepare(&o,&pool,&m,scratch,&host,&cfg,&layout)) return 0;
     if (layout.epoch!=EPOCH || link.device || j19_owner_prepare(&o,&pool,&m,scratch,&host,&cfg,&layout)) return 0;

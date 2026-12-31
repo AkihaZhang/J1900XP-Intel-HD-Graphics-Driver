@@ -90,11 +90,25 @@ static volatile U *view(W *w,H h,U role,U offset,U bytes)
 {
     return j19_pt_bound(&w->table,h)?j19_pool_view(w->pool,h,role,offset,bytes):NULL;
 }
+/* VLV PRM 2c pp.30,33,58,152-153,164,260-261. Our private GGTT has no
+ * per-process page directories. Never fix foreign state by changing it. */
+static U addressing(const W *w)
+{
+    volatile const U *m=w->map.mmio;
+    U gfx=m[0x229c/4],blt=m[0x2229c/4];
+    U render=m[0x209c/4],copy=m[0x2209c/4];
+    U parser=m[0x20c0/4],blitter=m[0x220c0/4];
+    if (((gfx|blt)&(1u<<9)) ||                   /* PPGTT */
+        ((render|copy)&(1u<<8)) ||              /* stopped parser */
+        ((parser|blitter)&(1u<<5)) ||           /* sync flush pending */
+        !(render&(1u<<14)) || !(parser&(1u<<7))) return 0;
+    return (parser&(1u<<6))?J19_CONSTANT_ABSOLUTE:J19_CONSTANT_RELATIVE;
+}
 static int engines(void *cookie,U epoch)
 {
     W *w=cookie;
     if (w->state!=J19_W_ENGINES || epoch!=w->map.epoch || !grant(w,J19_GT_ACCESS) ||
-        !j19_gt_live(&w->map) ||
+        !j19_gt_live(&w->map) || !w->constant_mode || addressing(w)!=w->constant_mode ||
         !view(w,w->receipts,J19_DMA_RECEIPTS,0,PAGE)) return 0;
     for (U i=0;i<2;i++) {
         if (!view(w,w->channels[i].ring,J19_DMA_RING,0,PAGE) ||
@@ -174,7 +188,10 @@ int j19_window_open(W *w,const j19_aperture *m,j19_pool *p,H scratch)
 int j19_window_engines(W *w,H receipts,const j19_channel channels[2],const j19_flow *q)
 {
     if (!w || w->state!=J19_W_PAGES || !channels || !q || !quiet(w)) return 0;
-    if (j19_pt_verify_all(&w->table)) return fail(w);
+    if (j19_pt_verify_all(&w->table) || !grant(w,J19_GT_ACCESS) ||
+        !j19_gt_live(&w->map)) return fail(w);
+    w->constant_mode=addressing(w);
+    if (!w->constant_mode) return fail(w);
     w->receipts=receipts; w->flow=q;
     for (U i=0;i<2;i++) w->channels[i]=channels[i];
     w->state=J19_W_ENGINES;
@@ -245,6 +262,17 @@ static int color(W *w,const U *s,int source,H *out)
         pitch>=bpp*width && pitch<=65536 && !(pitch&63) &&
         pitch*((height+1)&~1u)+(source?64:0)<=bytes;
 }
+/* Check the programmed VS constant packet as well as the configured mode.
+ * INSTPM[6] disables hardware dynamic-state bounds checking in absolute
+ * mode. Only allow the matching matrix range in this batch's own page. */
+static int constants(const W *w,const j19_pipe_fragment *f)
+{
+    const U *v=f->dw+24;
+    U push=v[1],base=w->constant_mode==J19_CONSTANT_ABSOLUTE?f->base:0;
+    if (v[0]!=0x78150005 || v[2] || v[4] || v[5] || v[6]) return 0;
+    if (!push) return v[3]==1;
+    return (push==2 || push==6) && v[3]==(base|J19_MATRIX|1u);
+}
 int j19_window_upload(W *w,H h,const j19_batch *b,const j19_job *job)
 {
     if (!w || w->state!=J19_W_ENGINES || !quiet(w) || !b || !job ||
@@ -257,7 +285,8 @@ int j19_window_upload(W *w,H h,const j19_batch *b,const j19_job *job)
     u->serial=0;
     const U *z=b->pipe.zbuffer;
     U bytes;
-    if (!j19_engine_image(w->pool->arena,h,b,job,w->image,sizeof w->image) ||
+    if (!constants(w,&b->pipe) ||
+        !j19_engine_image(w->pool->arena,h,b,job,w->image,sizeof w->image) ||
         !color(w,w->image+16,0,&u->target)) return 0;
     /* Never re-interpret a 32-bit source as 565 or vice versa. */
     U narrow=w->image[16]==((1u<<29)|(256u<<18));

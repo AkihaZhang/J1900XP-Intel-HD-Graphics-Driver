@@ -334,7 +334,8 @@ BOOL j19_owner_connect(O *o,j19_link *link)
     j19_link check={d};
     o->prepared=FALSE;
     if (d->lost || !j19_from_pdev((DHPDEV)&check) ||
-        !j19_window_engines(&o->window,d->status,channels,&d->flow)) return FALSE;
+        !j19_window_engines(&o->window,d->status,channels,&d->flow) ||
+        (d->render && d->render->mode!=o->window.constant_mode)) return FALSE;
     o->link=link;
     link->device=d;
     return TRUE;

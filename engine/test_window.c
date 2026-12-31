@@ -79,6 +79,8 @@ static void start(void)
                     GPU,GPU+RANGE,&a,confirm,barrier,pause_gt,&wake};
     mmio[0x130090/4]=mmio[0x130094/4]=1;
     mmio[0x120008/4]=21;
+    mmio[0x209c/4]=1u<<14;
+    mmio[0x20c0/4]=0xc0;
     CHECK(j19_pool_open(&pool,&a,&g));
     CHECK(j19_pool_new(&pool,J19_DMA_SCRATCH,PAGE,&scratch));
     for (U i=0;i<ENTRIES;i++) mmio[PTE0+i]=PHYS|1;
@@ -168,6 +170,28 @@ static void prepare(U depth)
     CHECK(j19_engine_group(&a,&dst,storage,done,2,16,n+1,&group,depth?NULL:&t,
                            depth?&z:NULL,&batch,&jobs[1]));
     CHECK(j19_engine_blt_op(&a,J19_DD_KEY,&dst,&r,&src,&source,0xff,done,n+2,&jobs[2]));
+}
+static void constants(void)
+{
+    attach();
+    prepare(0);
+    U i=0;
+    while (i<batch.count && batch.dw[i]!=0x78150005) ++i;
+    CHECK(i+7<=batch.count && batch.pipe.dw[25]==0 && batch.pipe.dw[27]==1);
+    CHECK(j19_window_upload(&w,storage,&batch,jobs+1));
+    U base=batch.pipe.base|J19_MATRIX|1u;
+    const U bad[][3]={{0,base,0},{2,J19_MATRIX|1u,0},{6,base+32,0},
+                     {3,base,0},{2,base,base},{0x10002,base,0}};
+    for (U n=0;n<sizeof bad/sizeof bad[0];n++) {
+        /* Both command copies agree. Only the address check can catch it. */
+        batch.pipe.dw[25]=batch.dw[i+1]=bad[n][0];
+        batch.pipe.dw[27]=batch.dw[i+3]=bad[n][1];
+        batch.pipe.dw[28]=batch.dw[i+4]=bad[n][2];
+        CHECK(j19_engine_image(&a,storage,&batch,jobs+1,w.image,sizeof w.image));
+        CHECK(!j19_window_upload(&w,storage,&batch,jobs+1));
+        CHECK(!w.ready[storage.slot].serial && mapped[1024+i+3]==1);
+    }
+    close_window();
 }
 static void work(void)
 {
@@ -337,4 +361,4 @@ static void transfers(void)
     }
     puts("PASS: reject invalid temporary page roles and offsets, accept two copy directions");
 }
-int main(void) { work(); faults(); transfers(); return 0; }
+int main(void) { constants(); work(); faults(); transfers(); return 0; }
