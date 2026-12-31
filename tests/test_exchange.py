@@ -235,4 +235,159 @@ class ExchangeTest(unittest.TestCase):
             d.close()
             Scene(app,'xp_sp2',(run.record,image)).run(0,RESULT)
 
+    def test_page_crossing_roundtrip(self):
+        cases=(
+            (2,135,16,320,(
+                ('cross',(127,12,129,13),4094,4098),
+                ('page_end',(126,12,128,13),4092,4096),
+                ('next_page',(128,12,130,13),4096,4100),
+            )),
+            (4,67,16,320,(
+                ('cross',(63,12,65,13),4092,4100),
+                ('page_end',(62,12,64,13),4088,4096),
+                ('next_page',(64,12,66,13),4096,4104),
+            )),
+        )
+        for bpp,vw,vh,vpitch,rects in cases:
+            for name,vrect,want_start,want_end in rects:
+                with self.subTest(bpp=bpp,case=name):
+                    d=RGB(2) if bpp==2 else Board()
+                    m=Model(d)
+                    assert not d.create(0,vw,vh)
+                    off=d.off(0)
+                    actual_pitch=d.get(obj(0)+76)[0]
+                    assert off%4096==0 and actual_pitch==vpitch
+                    vx0,vy0,vx1,vy1=vrect
+                    assert vy1-vy0==1
+                    start=vy0*actual_pitch+vx0*bpp
+                    end=vy0*actual_pitch+vx1*bpp
+                    assert (start,end)==(want_start,want_end)
+                    if name=='cross':
+                        assert start//4096==0 and (end-1)//4096==1
+                    elif name=='page_end':
+                        assert start//4096==0 and end==4096
+                    else:
+                        assert start==4096 and (end-1)//4096==1
+                    rw,rh=vx1-vx0,vy1-vy0
+                    # Distinct sentinel in video DMA across both pages.
+                    video_bg=bytes((0x51+i*3)&255 for i in range(vh*actual_pitch))
+                    d.put(d.dma+off,video_bg)
+                    # Independent source and destination system buffers with
+                    # non-zero origins, different legal pitches, and distinct padding.
+                    sw,sh=20,11
+                    spitch=sw*bpp+12
+                    src_buf=bytearray(b'\xa5'*(sh*spitch))
+                    for y in range(sh):
+                        for x in range(sw*bpp):
+                            src_buf[y*spitch+x]=(0x11+y*29+x*13)&255
+                    src_snap=bytes(src_buf)
+                    dw,dh=24,13
+                    dpitch=dw*bpp+20
+                    assert spitch!=dpitch and spitch%4==0 and dpitch%4==0
+                    dst_buf=bytearray(b'\xe7'*(dh*dpitch))
+                    for y in range(dh):
+                        dst_buf[y*dpitch:y*dpitch+dw*bpp]=b'\x3c'*(dw*bpp)
+                    dst_before=bytes(dst_buf)
+                    system(d,1,sw,sh,spitch,SYSTEM)
+                    system(d,2,dw,dh,dpitch,SYSTEM+0x10000)
+                    d.put(SYSTEM,src_snap)
+                    d.put(SYSTEM+0x10000,dst_before)
+                    srect=(5,3,5+rw,3+rh)
+                    drect=(7,6,7+rw,6+rh)
+                    before=m.totals()
+                    # Upload: system 1 -> video 0, check intermediate DMA directly
+                    # so upload and readback cannot cancel each other out.
+                    assert not d.blt(0,vrect,1,srect,flags=WAIT)
+                    assert m.events==['upload']
+                    assert m.totals()==(before[0]+1,0,before[2],before[3])
+                    src_slice=src_snap[3*spitch+5*bpp:3*spitch+(5+rw)*bpp]
+                    exp_video=bytearray(video_bg)
+                    exp_video[start:end]=src_slice
+                    assert bytes(d.uc.mem_read(d.dma+off,len(video_bg)))==bytes(exp_video)
+                    assert bytes(d.uc.mem_read(SYSTEM,len(src_snap)))==src_snap
+                    assert bytes(d.uc.mem_read(SYSTEM+0x10000,len(dst_before)))==dst_before
+                    # Download: video 0 -> system 2, verify full destination buffer.
+                    assert not d.blt(2,drect,0,vrect,flags=WAIT)
+                    assert m.events==['upload','copy']
+                    assert m.totals()==(before[0]+1,0,before[2],before[3]+1)
+                    exp_dst=bytearray(dst_before)
+                    d_off=6*dpitch+7*bpp
+                    exp_dst[d_off:d_off+rw*bpp]=src_slice
+                    assert bytes(d.uc.mem_read(SYSTEM+0x10000,len(exp_dst)))==bytes(exp_dst)
+                    assert bytes(d.uc.mem_read(SYSTEM,len(src_snap)))==src_snap
+                    assert bytes(d.uc.mem_read(d.dma+off,len(video_bg)))==bytes(exp_video)
+                    assert len(m.temps)==2
+                    for addr in m.temps:
+                        temp_bytes=rh*((rw*bpp+63)&~63)
+                        assert not any(d.uc.mem_read(addr,temp_bytes))
+                        assert not any(d.uc.mem_read(d.stage+addr-d.dma,rw*rh*bpp))
+                    d.close()
+
+    def test_page_crossing_rejections_and_timeout(self):
+        configs=(
+            (2,135,16,(127,12,129,13),4094,4098),
+            (4,67,16,(63,12,65,13),4092,4100),
+        )
+        for bpp,vw,vh,vrect,start,end in configs:
+            with self.subTest(bpp=bpp):
+                d=RGB(2) if bpp==2 else Board()
+                m=Model(d)
+                assert not d.create(0,vw,vh)
+                off=d.off(0)
+                assert off%4096==0 and d.get(obj(0)+76)[0]==320
+                rw,rh=vrect[2]-vrect[0],vrect[3]-vrect[1]
+                sw,sh=20,11
+                dw,dh=24,13
+                spitch=sw*bpp+12
+                dpitch=dw*bpp+20
+                src=bytes((0x21+i*11)&255 for i in range(sh*spitch))
+                dst_init=bytes([0xe1])*(dh*dpitch)
+                vid_init=bytes([0x47])*(vh*320)
+                d.put(SYSTEM,src)
+                d.put(SYSTEM+0x10000,dst_init)
+                d.put(d.dma+off,vid_init)
+                srect=(5,3,5+rw,3+rh)
+                drect=(7,6,7+rw,6+rh)
+                before=m.totals()
+                # Reject bad pitches before submission on both upload and download.
+                bad_spitches=(sw*bpp-4,sw*bpp+2,sw*bpp+1,65540)
+                bad_dpitches=(dw*bpp-4,dw*bpp+2,dw*bpp+1,65540)
+                for bad_p in bad_spitches:
+                    system(d,1,sw,sh,bad_p,SYSTEM)
+                    assert d.blt(0,vrect,1,srect,flags=WAIT)==PARAM
+                    assert not m.events and m.totals()==before
+                    assert bytes(d.uc.mem_read(d.dma+off,len(vid_init)))==vid_init
+                for bad_p in bad_dpitches:
+                    system(d,2,dw,dh,bad_p,SYSTEM+0x10000)
+                    assert d.blt(2,drect,0,vrect,flags=WAIT)==PARAM
+                    assert not m.events and m.totals()==before
+                    assert bytes(d.uc.mem_read(SYSTEM+0x10000,len(dst_init)))==dst_init
+                # Valid page-crossing roundtrip still succeeds after rejections.
+                system(d,1,sw,sh,spitch,SYSTEM)
+                system(d,2,dw,dh,dpitch,SYSTEM+0x10000)
+                assert not d.blt(0,vrect,1,srect,flags=WAIT)
+                assert not d.blt(2,drect,0,vrect,flags=WAIT)
+                src_slice=src[3*spitch+5*bpp:3*spitch+(5+rw)*bpp]
+                exp_vid=bytearray(vid_init)
+                exp_vid[start:end]=src_slice
+                exp_dst=bytearray(dst_init)
+                exp_dst[6*dpitch+7*bpp:6*dpitch+(7+rw)*bpp]=src_slice
+                assert bytes(d.uc.mem_read(d.dma+off,len(vid_init)))==bytes(exp_vid)
+                assert bytes(d.uc.mem_read(SYSTEM+0x10000,len(dst_init)))==bytes(exp_dst)
+                # Timeout after TAIL publication must not be treated as unsubmitted.
+                d.put(SYSTEM+0x10000,dst_init)
+                prev_delivered=m.totals()[3]
+                prev_events=len(m.events)
+                d.control(4,12)
+                assert d.blt(2,drect,0,vrect,flags=WAIT)==LOST
+                assert len(m.events)==prev_events+1 and m.events[-1]=='copy'
+                assert m.totals()[3]==prev_delivered
+                assert bytes(d.uc.mem_read(SYSTEM+0x10000,len(dst_init)))==dst_init
+                d.control(4,5)
+                assert not d.control(11)
+                assert d.report()[6]==8
+                d.control(4,0)
+                d.finish()
+                assert not any(d.uc.mem_read(d.dma,0x100000))
+
 if __name__=='__main__': unittest.main(verbosity=2)
