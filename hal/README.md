@@ -47,3 +47,18 @@
 - 平台服务独立核实当前进程、命令表面的可写范围和实际容量，不能把输入字节数当作整个缓冲区大小。写回异常可能发生在作业已经提交之后，必须停止该设备的新提交。当前仅[模拟平台](../tests/owner.c)提供此服务。实际 XP 运行库的轮询、分段响应和非零起始偏移仍待核对。
 
 [分组测试](../dp2/test_query.c)按不同三角形数量和未对齐地址核对作业边界。[x86 测试](../tests/test_query.py)覆盖交错引擎、记录迟到、多个上下文、重复发出、删除、返回区边界、超时和停机。完成页、系统对象和寄存器均为模拟数据。
+
+## 私有后端格式枚举与创建契约
+
+以下仅总结离线测试映像（`hal.pe`、`owner.pe`）中 `GetDriverInfo2`（`DDPF_D3DFORMAT`）与 `CanCreateSurface`/`CreateSurface` 的一致性和拒绝边界，**不代表 Windows XP 运行库已接受该 HAL 或格式表**：
+
+| 枚举索引 | FourCC | `dwOperations` | 实际创建接受（标准像素描述） | 明确拒绝 |
+|---|---|---|---|---|
+| 0 | `22`（`X8R8G8B8`） | `0x4009`（`TEXTURE \| OFFSCREEN_RENDERTARGET \| OFFSCREENPLAIN`） | `TEX`、`RT`、`TEX_RT`、普通离屏 `0x4040`（`DDPF_RGB`，32 bpp，A 掩码为 0） | 原始 `DDPF_D3DFORMAT`、非零 A 掩码、错误 RGB 掩码、非零 `dwFourCC` |
+| 1 | `21`（`A8R8G8B8`） | `0x0009`（`TEXTURE \| OFFSCREEN_RENDERTARGET`） | `TEX`、`RT`、`TEX_RT`（`DDPF_RGB \| DDPF_ALPHAPIXELS`，`A=0xFF000000`） | 普通离屏 `0x4040`（未声明 `OFFSCREENPLAIN`）、原始 `DDPF_D3DFORMAT`、错误 A 掩码 |
+| 2 | `80`（`D16`） | `0x00C0`（`ZSTENCIL \| ZSTENCIL_WITH_ARBITRARY_COLOR_DEPTH`） | `Z16`（`0x24000`，可选 `DDSCAPS_LOCALVIDMEM`，`DDPF_ZBUFFER` 16 位 `Z=0xFFFF`） | 原始 `DDPF_D3DFORMAT`、缺失 `DDSD_PIXELFORMAT`、模板标志/掩码、24/32 位或错误 Z 掩码、与 `RT`/`TEX`/`OFFSCREENPLAIN` 混用 |
+
+- 交错发送 `DX_VERSION` 通知（`0x700`、`0x800`、`0x900` 及不支持值）不会改变格式计数、回调表或查询枚举。
+- `DDCAPS_3D` 仍未声明；`CAPS8`（1）、`CAPS9`（16）、`DDI_VERSION`（35）继续返回 `DDERR_CURRENTLYNOTAVAIL`。
+- `hal.pe`（无 `reply` 接口）返回 `QUERY_COUNT=0`，`owner.pe`（有 `reply` 接口）返回 `QUERY_COUNT=1`（`D3DQUERYTYPE_EVENT`）。
+- 对应回归见 [test_d3dhal.py](../tests/test_d3dhal.py)、[test_depth.py](../tests/test_depth.py) 和 [test_query.py](../tests/test_query.py)。

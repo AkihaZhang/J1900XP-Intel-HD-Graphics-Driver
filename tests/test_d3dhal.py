@@ -191,6 +191,107 @@ class Driver3D(unittest.TestCase):
         d.put(IN,word(d.pdev,8,0)+guid+word(0,TABLE,0xcccccccc,1))
         assert d.call(d.gdi,IN)==0 and d.get(IN+36,2)==(0xcccccccc,1)
         d.close()
+    def test_format_contract_and_dx_version(self):
+        from test_hal import DESC
+        from test_owner import Board
+        guid=UUID('f828169c-a8e8-11d2-a1f2-00a0c983eaf6').bytes_le
+        # Independent contract mapping: FourCC -> (ops, allowed_caps, rejected_caps, pf_tuple)
+        contract={
+            22: (0x4009,(TEX,RT,TEX_RT,0x4040),(),(32,0x40,0,32,0xff0000,0xff00,0xff,0)),
+            21: (0x0009,(TEX,RT,TEX_RT),(0x4040,),(32,0x41,0,32,0xff0000,0xff00,0xff,0xff000000)),
+            80: (0x00c0,(0x24000,),(),(32,0x400,0,16,0,0xffff,0,0)),
+        }
+        def info2(d,kind,n,index=0):
+            original=word(0xabcd,0xffffffff,kind,n,index,0x900)+b'\xcc'*48
+            d.put(TABLE,original)
+            d.put(IN,word(d.pdev,44,0)+guid+word(0,TABLE,0xcccccccc,1))
+            assert d.call(d.gdi,IN)==1
+            size,hr=d.get(IN+36,2)
+            actual=bytes(d.uc.mem_read(TABLE,len(original)))
+            assert actual[:16]==original[:16] and actual[size:]==original[size:]
+            return size,hr
+        def probe_create(d,i,caps,pf):
+            d.desc(32,16,caps)
+            d.put(DESC+4,word(0x1007))
+            d.put(DESC+72,word(*pf))
+            can_hr=d.request(d.d[7],12,GLOBAL,DESC,1,-1,0)
+            l,g=obj(i),obj(i)+64
+            d.put(l,word(g,0,caps)+bytes(52))
+            d.put(g,bytes(24)+word(16,32)+bytes(44))
+            d.put(DESC+128,word(l))
+            cr_hr=d.request(d.d[3],16,GLOBAL,DESC,DESC+128,1,-1,0)
+            assert can_hr==cr_hr
+            if cr_hr:
+                assert not d.get(g+32)[0] and not d.get(l+12)[0]
+            return cr_hr
+        for cls,expected_queries in ((D3D,0),(Board,1)):
+            d=cls()
+            assert d.get(INFO+84)[0]&1==0  # DDCAPS_3D remains undeclared
+            assert info2(d,2,24)==(24,0)
+            assert d.get(TABLE+16,1)==(3,)
+            raw_enum={}
+            for idx in range(3):
+                assert info2(d,3,52,idx)==(52,0)
+                fields=d.get(TABLE+16,9)
+                assert fields[0]==idx and fields[1:3]==(32,0x200000) and fields[4]==0 and fields[6:]==(0,0,0)
+                fourcc,ops=fields[3],fields[5]
+                assert fourcc in contract and ops==contract[fourcc][0]
+                raw_enum[fourcc]=fields[1:9]
+                _,allowed,rejected,pf=contract[fourcc]
+                for caps in allowed:
+                    assert probe_create(d,0,caps,pf)==0
+                    assert d.stats()[0]==1 and d.stats()[3]>0
+                    assert not d.destroy(0)
+                    assert d.stats()[0]==0 and d.stats()[3]==0
+                for caps in rejected:
+                    assert probe_create(d,0,caps,pf)==dd(145)
+                    assert d.stats()[0]==0 and d.stats()[3]==0
+            # Raw enumerated DDPF_D3DFORMAT must never be accepted as a surface description.
+            for fourcc,enum_pf in raw_enum.items():
+                for caps in (TEX,RT,0x4040,0x24000):
+                    assert probe_create(d,0,caps,enum_pf)==dd(145)
+                    assert d.stats()[0]==0 and d.stats()[3]==0
+            # Mismatched alpha masks and bad RGB pixel formats.
+            bad_pfs=(
+                (32,0x41,0,32,0xff0000,0xff00,0xff,0),
+                (32,0x41,0,32,0xff0000,0xff00,0xff,0x000000ff),
+                (32,0x41,0,32,0xff0000,0xff00,0xff,0x7f000000),
+                (32,0x41,0,32,0xff0000,0xff00,0xff,0x80000000),
+                (32,0x40,0,32,0xff0000,0xff00,0xff,0xff000000),
+                (32,0x40,0,32,0x0000ff,0x00ff00,0xff0000,0),
+                (32,0x40,22,32,0xff0000,0xff00,0xff,0),
+                (32,0x41,21,32,0xff0000,0xff00,0xff,0xff000000),
+                (32,0x40,0,16,0xf800,0x07e0,0x001f,0),
+            )
+            for caps in (TEX,RT,0x4040):
+                for bad in bad_pfs:
+                    assert probe_create(d,0,caps,bad)==dd(145)
+                    assert d.stats()[0]==0 and d.stats()[3]==0
+                valid_pf=contract[22][3]
+                assert probe_create(d,0,caps,valid_pf)==0
+                assert d.stats()[0]==1 and not d.destroy(0)
+                assert d.stats()[0]==0 and d.stats()[3]==0
+            # Interleaved DX_VERSION notifications must not pollute enumeration or callbacks.
+            for ver in (0x700,0x600,0x900,0x901,0x800,0,0xffff,0x700):
+                want=(24,0) if ver in (0x700,0x800,0x900) else (0,UNSUPPORTED)
+                assert info2(d,4,24,ver)==want
+                assert info2(d,2,24)==(24,0) and d.get(TABLE+16,1)==(3,)
+                for idx,(fourcc,(ops,*_)) in enumerate(((22,contract[22]),(21,contract[21]),(80,contract[80]))):
+                    assert info2(d,3,52,idx)==(52,0)
+                    assert d.get(TABLE+16,9)==(idx,32,0x200000,fourcc,0,ops,0,0,0)
+                assert info2(d,33,20)==(20,0) and d.get(TABLE+16,1)==(expected_queries,)
+                if expected_queries:
+                    assert info2(d,34,20,0)==(20,0) and d.get(TABLE+16,1)==(8,)
+                else:
+                    assert info2(d,34,20,0)==(0,PARAM)
+                for forbidden in (1,16,35):
+                    assert info2(d,forbidden,32)==(0,dd(40))
+                assert d.query() and d.get(INFO+84)[0]&1==0
+                assert d.get_table(GUIDS[0],140)==d.cb
+                assert d.get_table(MISC2,24)==d.misc
+                assert probe_create(d,0,TEX,contract[21][3])==0
+                assert not d.destroy(0) and d.stats()[0]==0 and d.stats()[3]==0
+            d.close()
     def test_context(self):
         d=D3D()
         assert not d.create(0) and d.ctx()==(0,PARAM)
