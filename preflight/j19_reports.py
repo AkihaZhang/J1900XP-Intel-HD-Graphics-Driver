@@ -103,7 +103,7 @@ RESULT_RE = re.compile(
     r"^result=([0-3]) \(0=candidate pass, 1=target failure, 2=other or suspect, 3=setup error\)$"
 )
 HR_LINE_RE = re.compile(r"^  ([A-Za-z][A-Za-z0-9_() ,]*) hr=0x([0-9A-F]{8})$")
-DD_ADAPTER_RE = re.compile(r"^  adapter=([0-9A-F]{4,8}):([0-9A-F]{4,8}) driver=(.*)$")
+DD_ADAPTER_PREFIX_RE = re.compile(rb"^  adapter=([0-9A-F]{4,8}):([0-9A-F]{4,8}) driver=")
 DD_CAPS_RE = re.compile(r"^  hw_caps=0x([0-9A-F]{8}) key_caps=0x([0-9A-F]{8})$")
 DD_SURFACE_RE = re.compile(r"^  surface=([01]) caps=0x([0-9A-F]{8}) bpp=(\d+)$")
 DD_MAP_RE = re.compile(r"^  mapping_valid=([01]) mismatches=(\d+)$")
@@ -345,14 +345,54 @@ class DirectorySummary:
     exit_code: int
 
 
-def software_hint(text: str) -> str | None:
-    lowered = text.lower()
-    for idx in range(len(lowered)):
-        sub = lowered[idx:]
-        for marker in SOFTWARE_MARKERS:
-            if sub.startswith(marker):
+SOFTWARE_MARKERS_BYTES = tuple(m.encode("ascii") for m in SOFTWARE_MARKERS)
+
+CODEPAGE_LIMIT_NOTE = (
+    "设备描述或驱动名含非 UTF-8 本地代码页字节（编码受限，已按原始字节核对 ASCII 特征与控制字符并脱敏）"
+)
+
+
+def software_hint_bytes(raw: bytes) -> str | None:
+    """Match d3dtest/diagnostic.h software_hint() byte-for-byte with ASCII folding."""
+    folded = bytes(b + 32 if 0x41 <= b <= 0x5A else b for b in raw)
+    for idx in range(len(folded)):
+        sub = folded[idx:]
+        for marker, marker_bytes in zip(SOFTWARE_MARKERS, SOFTWARE_MARKERS_BYTES):
+            if sub.startswith(marker_bytes):
                 return marker
     return None
+
+
+def software_hint(text: str) -> str | None:
+    return software_hint_bytes(text.encode("utf-8"))
+
+
+def inspect_narrow_field(raw: bytes) -> tuple[bool, str | None, bool]:
+    """Validate a narrow-char driver/description payload.
+
+    Returns (is_empty, software_hint_marker, is_non_utf8_codepage).
+    Never echoes the raw bytes or decoded text.
+    """
+    for b in raw:
+        if b < 0x20 or b == 0x7F:
+            raise ReportFormatError("包含异常换行或控制字符")
+    hint = software_hint_bytes(raw)
+    try:
+        decoded = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return len(raw) == 0, hint, True
+    for ch in decoded:
+        code = ord(ch)
+        if ch in ("\x85", "\u2028", "\u2029") or 0x80 <= code <= 0x9F:
+            raise ReportFormatError("包含异常换行或控制字符")
+    return len(raw) == 0, hint, False
+
+
+def decode_ascii_line(raw_line: bytes) -> str:
+    try:
+        return raw_line.decode("ascii")
+    except UnicodeDecodeError as exc:
+        raise ReportFormatError("固定语法行包含非 ASCII 字节") from exc
 
 
 def parse_hr_line(line: str, expected_op: str | None = None) -> tuple[str, int]:
@@ -365,23 +405,20 @@ def parse_hr_line(line: str, expected_op: str | None = None) -> tuple[str, int]:
     return op, int(hr_hex, 16)
 
 
-def split_lines_strict(raw: bytes) -> list[str]:
+def split_raw_lines_strict(raw: bytes) -> list[bytes]:
     if b"\x00" in raw:
         raise ReportFormatError("包含 NUL 字节")
-    try:
-        text = raw.decode("utf-8-sig")
-    except UnicodeDecodeError as exc:
-        raise ReportFormatError("文件不是有效 UTF-8 编码") from exc
-    text = text.replace("\r\n", "\n")
-    for ch in text:
-        code = ord(ch)
-        if ch == "\r" or (code < 32 and ch != "\n") or ch in ("\x85", "\u2028", "\u2029"):
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raw = raw[3:]
+    raw = raw.replace(b"\r\n", b"\n")
+    for b in raw:
+        if b == 0x0D or (b < 0x20 and b != 0x0A) or b == 0x7F:
             raise ReportFormatError("包含异常换行或控制字符")
-    if text.endswith("\n"):
-        text = text[:-1]
-    if not text:
+    if raw.endswith(b"\n"):
+        raw = raw[:-1]
+    if not raw:
         raise ReportFormatError("报告为空")
-    lines = text.split("\n")
+    lines = raw.split(b"\n")
     if len(lines) > MAX_LINES:
         raise ReportFormatError("报告行数超出限制")
     if any(len(line) > MAX_LINE_CHARS for line in lines):
@@ -389,42 +426,54 @@ def split_lines_strict(raw: bytes) -> list[str]:
     return lines
 
 
-def parse_header_footer(tool: str, lines: list[str]) -> tuple[list[str], int]:
+def parse_header_footer(tool: str, filename: str, lines: list[bytes]) -> tuple[list[bytes], int]:
     if len(lines) < 4:
         raise ReportFormatError("报告不完整")
+    first = decode_ascii_line(lines[0])
+    title = decode_ascii_line(lines[1])
+    unverified = decode_ascii_line(lines[2])
+    last = decode_ascii_line(lines[-1])
     header_match = re.fullmatch(
         r"report=(" + re.escape(tool) + r"(?:-(?:00[1-9]|0[1-9]\d|[1-9]\d\d))?\.txt)",
-        lines[0],
+        first,
     )
     if not header_match:
         raise ReportFormatError("报告首行与目标工具不匹配")
-    if lines[1] != TOOL_TITLES[tool]:
+    if header_match.group(1).lower() != filename.lower():
+        raise ReportFormatError("实际文件名与首行 report= 编号不一致（疑似重命名或重复归档）")
+    if title != TOOL_TITLES[tool]:
         raise ReportFormatError("报告标题与仓库 C 输出格式不符")
-    if lines[2] != UNVERIFIED_LINE:
+    if unverified != UNVERIFIED_LINE:
         raise ReportFormatError("缺少未验证声明行")
-    end_match = RESULT_RE.fullmatch(lines[-1])
+    end_match = RESULT_RE.fullmatch(last)
     if not end_match:
         raise ReportFormatError("报告缺少合法 result 结尾（可能被截断）")
     return lines[3:-1], int(end_match.group(1))
 
 
 class LineCursor:
-    def __init__(self, lines: list[str]) -> None:
+    def __init__(self, lines: list[bytes]) -> None:
         self.lines = lines
         self.pos = 0
 
     def done(self) -> bool:
         return self.pos >= len(self.lines)
 
-    def peek(self) -> str:
+    def peek_raw(self) -> bytes:
         if self.done():
             raise ReportFormatError("报告意外提前结束")
         return self.lines[self.pos]
 
-    def take(self) -> str:
-        line = self.peek()
+    def take_raw(self) -> bytes:
+        line = self.peek_raw()
         self.pos += 1
         return line
+
+    def peek(self) -> str:
+        return decode_ascii_line(self.peek_raw())
+
+    def take(self) -> str:
+        return decode_ascii_line(self.take_raw())
 
     def take_exact(self, expected: str) -> None:
         if self.take() != expected:
@@ -466,8 +515,8 @@ def _parse_dd7_blt_chain(cur: LineCursor, ops: tuple[str, ...]) -> tuple[bool, s
 
 
 def parse_dd7(filename: str, raw: bytes) -> ReportSummary:
-    lines = split_lines_strict(raw)
-    body, result_code = parse_header_footer("j19dd7", lines)
+    lines = split_raw_lines_strict(raw)
+    body, result_code = parse_header_footer("j19dd7", filename, lines)
     cur = LineCursor(body)
     os_note = "由 j19dd7 并入 suspect 判定（报告不单列系统版本）"
 
@@ -519,12 +568,16 @@ def parse_dd7(filename: str, raw: bytes) -> ReportSummary:
             reached_ops = False
 
     if reached_ops:
-        ad_m = cur.take_re(DD_ADAPTER_RE)
-        pci = f"{ad_m.group(1)}:{ad_m.group(2)}"
+        raw_ad = cur.take_raw()
+        ad_m = DD_ADAPTER_PREFIX_RE.match(raw_ad)
+        if not ad_m:
+            raise ReportFormatError("报告字段格式异常")
+        pci = f"{ad_m.group(1).decode('ascii')}:{ad_m.group(2).decode('ascii')}"
         target = pci == TARGET_PCI
-        driver_raw = ad_m.group(3)
-        driver_empty = driver_raw == ""
-        driver_hint = software_hint(driver_raw)
+        driver_bytes = raw_ad[ad_m.end():]
+        driver_empty, driver_hint, non_utf8 = inspect_narrow_field(driver_bytes)
+        if non_utf8:
+            notes.append(CODEPAGE_LIMIT_NOTE)
         if driver_hint:
             notes.append("驱动名命中软件/虚拟设备特征（已隐去原始值）")
         if driver_empty:
@@ -883,8 +936,9 @@ def _parse_d3d9_adapter(
     hw_tnl = False
     hw_raster = False
     pci = "未知"
-    drv_raw = ""
-    desc_raw = ""
+    drv_empty = False
+    desc_empty = False
+    non_utf8 = False
     expected_hint: str | None = None
     detail = ""
     reached_footer = False
@@ -899,21 +953,24 @@ def _parse_d3d9_adapter(
         if (pci_m.group(4) == "1") != target:
             raise ReportFormatError("target_id 与 PCI ID 矛盾")
 
-        desc_line = cur.take()
-        if not desc_line.startswith("  description="):
+        desc_line = cur.take_raw()
+        if not desc_line.startswith(b"  description="):
             raise ReportFormatError("缺少 description 字段")
-        desc_raw = desc_line[len("  description="):]
+        desc_bytes = desc_line[len(b"  description="):]
+        desc_empty, desc_hint, desc_non_utf8 = inspect_narrow_field(desc_bytes)
 
-        drv_line = cur.take()
-        if not drv_line.startswith("  driver="):
+        drv_line = cur.take_raw()
+        if not drv_line.startswith(b"  driver="):
             raise ReportFormatError("缺少 driver 字段")
-        drv_raw = drv_line[len("  driver="):]
+        drv_bytes = drv_line[len(b"  driver="):]
+        drv_empty, drv_hint, drv_non_utf8 = inspect_narrow_field(drv_bytes)
+        non_utf8 = desc_non_utf8 or drv_non_utf8
 
         cur.take_re(DRIVER_VER_RE)
 
         hint_m = cur.take_re(HINT_RE)
         reported_hint = hint_m.group(1)
-        expected_hint = software_hint(drv_raw) or software_hint(desc_raw)
+        expected_hint = drv_hint or desc_hint
         if reported_hint == "none":
             if expected_hint is not None:
                 raise ReportFormatError("驱动或描述命中软件特征但 hint=none")
@@ -921,7 +978,7 @@ def _parse_d3d9_adapter(
             if reported_hint not in SOFTWARE_MARKERS or expected_hint != reported_hint:
                 raise ReportFormatError("software_or_vm_name_hint 与驱动/描述矛盾")
 
-        if expected_hint or not drv_raw or not desc_raw:
+        if expected_hint or drv_empty or desc_empty:
             suspect = True
 
         _, caps_hr = parse_hr_line(cur.take(), "GetDeviceCaps(HAL)")
@@ -1018,7 +1075,7 @@ def _parse_d3d9_adapter(
     elif not runtime_clean:
         status = STATUS_SUSPECT
         summary_detail = f"运行环境异常（{detail}）" if detail else "运行环境异常"
-    elif expected_hint or not drv_raw or not desc_raw:
+    elif expected_hint or drv_empty or desc_empty:
         status = STATUS_SUSPECT
         reason = "驱动或描述命中软件/虚拟特征" if expected_hint else "驱动或描述为空"
         summary_detail = f"{reason}（已隐去原始值；{detail}）"
@@ -1035,12 +1092,15 @@ def _parse_d3d9_adapter(
         status = STATUS_FAIL
         summary_detail = detail or "测试未通过"
 
+    if non_utf8:
+        summary_detail += f"；{CODEPAGE_LIMIT_NOTE}"
+
     return AdapterSummary(index, pci, target, status, summary_detail), c_status
 
 
 def parse_d3d9(tool: str, filename: str, raw: bytes) -> ReportSummary:
-    lines = split_lines_strict(raw)
-    body, result_code = parse_header_footer(tool, lines)
+    lines = split_raw_lines_strict(raw)
+    body, result_code = parse_header_footer(tool, filename, lines)
     cur = LineCursor(body)
 
     if cur.done():

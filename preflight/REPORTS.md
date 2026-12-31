@@ -40,13 +40,14 @@ python3 preflight/j19_reports.py /path/to/reports_dir
 
 ## 校验规则与安全约束
 
-- **逐报告依据 C 输出格式解析**：核对 `diagnostic.h` 的首行 `report=`、各工具固定 `REPORT_TITLE`、未验证声明行和结尾 `result=`；`j19dd7` 核对 `ddrawtest/j19dd7.c` 的能力位、离屏表面标志、像素对比与可选子项（`source_key` / `stretch2x_point`）；五款 D3D9 工具核对 `d3dtest/api9.h` 及各自 C 文件的步骤、像素采样或 4096 像素读回计数。
+- **逐报告依据 C 输出格式解析**：核对 `diagnostic.h` 的首行 `report=`、各工具固定 `REPORT_TITLE`、未验证声明行和结尾 `result=`；**忽略大小写严格核对实际文件名与首行 `report=` 的工具和编号**（如 `J19D3D-024.TXT` 与 `report=j19d3d-024.txt` 通过；`j19d3d.txt` 与 `report=j19d3d-024.txt` 或不同编号标为 `可疑环境`，避免重复归档混淆）。`j19dd7` 核对 `ddrawtest/j19dd7.c` 的能力位、离屏表面标志、像素对比与可选子项（`source_key` / `stretch2x_point`）；五款 D3D9 工具核对 `d3dtest/api9.h` 及各自 C 文件的步骤、像素采样或 4096 像素读回计数。
 - **反拼凑与一致性复核**：独立重算 `XP_SP2_OR_SP3_X86`、`target_id`、`DevCaps` 位、`HWVP_only`、`software_or_vm_name_hint` 及顶层 `result=`；若自报值与正文矛盾，则判为 `可疑环境`。多适配器场景下，非目标适配器标记为 `非目标设备`，不会替代失败或跳过的 `8086:0F31`。
-- **编码与输入上限**：兼容 UTF-8 BOM 与 CRLF（`\r\n`），拒绝 NUL 字节、裸 `\r`、其他控制字符与 Unicode 行分隔符（`\u2028`/`\u2029`/`\x85`）。限制单文件 256 KiB、目录总大小 8 MiB、单报告 4096 行、单行 1024 字符、最多 1024 份报告及最多 64 个适配器。
+- **窄字符与编码处理、输入上限**：固定语法行严格按 ASCII 解析（兼容可选 UTF-8 BOM 与 CRLF `\r\n`）。`description=` 与 `driver=` 来自窄字符 API `wvsprintfA`/`WriteFile`，可能包含 XP 本地代码页字节（如 CP936）；工具按原始字节执行控制字符检查和与 C 实现一致的 ASCII 大小写折叠软件特征匹配，不整份忽略解码错误。若该字段含非 UTF-8 字节，会在摘要中明确标注「编码受限」并继续核对，且仍不回显原始内容。拒绝 NUL 字节、裸 `\r`、其他控制字符（含 DEL）、合法 UTF-8 中的 C1 控制字符与 Unicode 行分隔符（`\u2028`/`\u2029`/`\x85`）。限制单文件 256 KiB、目录总大小 8 MiB、单报告 4096 行、单行 1024 字符、最多 1024 份报告及最多 64 个适配器。
 - **敏感信息不回显**：摘要中不输出原始 `driver=`、`description=`、文件系统路径或污染行原文。
 
 ## 局限性
 
+- **不作退出码恢复结论（`io_error` 取证限制）**：即使文件已写入 `result=0`，若后续刷新（`FlushFileBuffers`）或关闭（`CloseHandle`）文件失败，检测程序仍会返回进程退出码 `3`，而 TXT 可能与正常样本逐字节相同。本工具**无法且不会**从 TXT 猜测进程退出码；真机每执行完一条命令后，应在下一行用 `echo %ERRORLEVEL%` 单独记录实际退出码。
 - **不构成 GPU 硬件执行结论**：即使报告出现 `候选通过`，也只说明对应 API 路径与读回符合条件；包装层或驱动内部仍可能伪造 HAL 接口、PCI ID 或在 CPU 上完成渲染。
 - `j19dd7` 的 C 输出不单列系统版本、远程会话与 `id.szDescription`，工具仅能结合 `driver=` 与报告中的 `suspect=` 标记复核。
 - 0.4.0 检测包不包含 `j19tex.exe`，汇总 0.4.0 结果时 `j19tex` 显示 `缺失` 属于预期情况。

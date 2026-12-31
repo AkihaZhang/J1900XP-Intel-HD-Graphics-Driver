@@ -591,7 +591,8 @@ class TestJ19Reports(unittest.TestCase):
             "unicode_sep": valid_d3d.replace(b"Intel HD", "Intel\u2028HD".encode("utf-8")),
             "bare_cr": valid_d3d.replace(b"Intel HD", b"Intel\rHD"),
             "nul_byte": valid_d3d + b"\x00",
-            "bad_utf8": valid_d3d.replace(b"Intel HD", b"\xff\xfe"),
+            "bad_utf8": valid_d3d.replace(b"reported_os=", b"reported_os=\xff\xfe"),
+            "non_ascii_fixed": valid_d3d.replace(b"pci=8086:0F31", "pci=8086:0F31中".encode("cp936")),
             "oversized": b"A" * (jr.MAX_FILE_BYTES + 1),
         }
         for name, data in bad_payloads.items():
@@ -651,6 +652,103 @@ class TestJ19Reports(unittest.TestCase):
             rejected = jr.summarize_directory(link_dir)
             self.assertEqual(rejected.exit_code, 2)
             self.assertTrue(rejected.limit_error)
+
+    def test_cp936_local_codepage_narrow_fields(self) -> None:
+        cp936_desc = "英特尔核芯显卡".encode("cp936")
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_all_pass(root)
+            d3d_bytes = _d3d9_report("j19d3d").replace(b"Intel HD Graphics", cp936_desc)
+            (root / "j19d3d.txt").write_bytes(d3d_bytes)
+            summary = jr.summarize_directory(root)
+            self.assertEqual(summary.exit_code, 0)
+            r = summary.reports_by_tool["j19d3d"][0]
+            self.assertEqual(r.status, jr.STATUS_PASS)
+            output = jr.format_summary(summary)
+            self.assertIn("非 UTF-8", output)
+            self.assertIn("编码受限", output)
+            self.assertNotIn("英特尔核芯显卡", output)
+
+        # CP936 description containing Wine must never become candidate pass.
+        for hint in ("wine", "none"):
+            with self.subTest(hint=hint), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self._write_all_pass(root)
+                wine_desc = b"Wine " + cp936_desc
+                base = _d3d9_report(
+                    "j19d3d",
+                    adapter_specs=[{"desc": "Intel HD Graphics", "hint": hint}],
+                    result_override=2 if hint == "wine" else 0,
+                )
+                tampered = base.replace(
+                    b"  description=Intel HD Graphics", b"  description=" + wine_desc
+                )
+                if hint == "wine":
+                    tampered = tampered.replace(
+                        b"suspect_or_inconsistent=0", b"suspect_or_inconsistent=1"
+                    )
+                (root / "j19d3d.txt").write_bytes(tampered)
+                summary = jr.summarize_directory(root)
+                self.assertEqual(summary.exit_code, 2)
+                self.assertEqual(summary.reports_by_tool["j19d3d"][0].status, jr.STATUS_SUSPECT)
+                output = jr.format_summary(summary)
+                self.assertNotIn("英特尔核芯显卡", output)
+
+        # CP936 narrow bytes in j19dd7 driver= field.
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_all_pass(root)
+            dd7_clean = _dd7_report().replace(b"driver=igxprd32.dll", b"driver=" + cp936_desc)
+            (root / "j19dd7.txt").write_bytes(dd7_clean)
+            summary = jr.summarize_directory(root)
+            self.assertEqual(summary.exit_code, 0)
+            self.assertEqual(summary.reports_by_tool["j19dd7"][0].status, jr.STATUS_PASS)
+            output = jr.format_summary(summary)
+            self.assertIn("非 UTF-8", output)
+            self.assertNotIn("英特尔核芯显卡", output)
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_all_pass(root)
+            dd7_wine = _dd7_report(suspect=1).replace(
+                b"driver=igxprd32.dll", b"driver=Wine_" + cp936_desc
+            )
+            (root / "j19dd7.txt").write_bytes(dd7_wine)
+            summary = jr.summarize_directory(root)
+            self.assertEqual(summary.exit_code, 2)
+            self.assertEqual(summary.reports_by_tool["j19dd7"][0].status, jr.STATUS_SUSPECT)
+
+    def test_report_identity_matches_filename_case_insensitively(self) -> None:
+        # Case-only difference must pass.
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_all_pass(root)
+            (root / "j19d3d.txt").unlink()
+            (root / "J19D3D-024.TXT").write_bytes(
+                _d3d9_report("j19d3d", filename="j19d3d-024.txt")
+            )
+            summary = jr.summarize_directory(root)
+            self.assertEqual(summary.exit_code, 0)
+            r = summary.reports_by_tool["j19d3d"][0]
+            self.assertEqual(r.filename, "J19D3D-024.TXT")
+            self.assertEqual(r.status, jr.STATUS_PASS)
+
+        # Mismatched numbering must be flagged as suspect, never candidate pass.
+        mismatches = (
+            ("j19d3d.txt", _d3d9_report("j19d3d", filename="j19d3d-024.txt"), "j19d3d"),
+            ("j19d3d-001.txt", _d3d9_report("j19d3d", filename="j19d3d-024.txt"), "j19d3d"),
+            ("j19dd7.txt", _dd7_report(filename="j19dd7-001.txt"), "j19dd7"),
+        )
+        for fname, content, tool in mismatches:
+            with self.subTest(filename=fname), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self._write_all_pass(root)
+                (root / f"{tool}.txt").unlink(missing_ok=True)
+                (root / fname).write_bytes(content)
+                summary = jr.summarize_directory(root)
+                self.assertEqual(summary.exit_code, 2, fname)
+                self.assertEqual(summary.reports_by_tool[tool][0].status, jr.STATUS_SUSPECT, fname)
+                self.assertIn("编号不一致", jr.format_summary(summary))
 
     def test_cli_end_to_end(self) -> None:
         with TemporaryDirectory() as tmp:
