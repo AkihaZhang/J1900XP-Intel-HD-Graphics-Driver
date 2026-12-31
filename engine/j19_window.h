@@ -1,6 +1,7 @@
 #ifndef J19_WINDOW_H
 #define J19_WINDOW_H
 #include "j19_port.h"
+#include "j19_gt.h"
 #include "../gtt/j19_resident.h"
 #include "../gtt/j19_pool.h"
 
@@ -8,20 +9,6 @@
  * verified DMA pages. Never install these addresses from a DDI or IOCTL.
  * All operations run under the same non-reentrant adapter lease. */
 enum { J19_W_PAGES=1, J19_W_ENGINES, J19_W_FAILED, J19_W_STOPPED, J19_W_CLOSED };
-enum { J19_GT_ACCESS=1, J19_GT_IDLE, J19_GT_STOPPED };
-enum { J19_BAR_UC=1, J19_BAR_CLAIMED=2, J19_VLV_B0_PLUS=4, J19_PTE_PROTECTED=8,
-       J19_GGTT_EXCLUSIVE=16, J19_WINDOW_REQUIRED=31, J19_BAR0_BYTES=0x400000 };
-typedef struct {
-    volatile unsigned *mmio;
-    unsigned bytes,pci_id,epoch,flags,start,end;
-    void *cookie;
-    /* Confirm ownership and forcewake throughout. IDLE also guarantees
-     * no device access across a GGTT update. STOPPED is stronger: all DMA
-     * stopped and engines cannot resume use of this epoch. */
-    int (*confirm)(void *,unsigned epoch,unsigned reason);
-    /* Mandatory platform ordering of UC accesses and DMA visibility. */
-    int (*barrier)(void *,unsigned direction);
-} j19_aperture;
 typedef struct {
     j19_gtt_handle storage,target,source,depth;
     unsigned serial;

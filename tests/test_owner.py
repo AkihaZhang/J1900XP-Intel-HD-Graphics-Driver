@@ -6,7 +6,7 @@ import struct
 import pefile
 from test_driver import BIN, Image, OUT, word
 from test_hal import Hal, obj, BUSY, LOST, PARAM, INFO, UNSUPPORTED
-from test_d3dhal import STATES, VERTS, TRI, TEX, RT
+from test_d3dhal import STATES, VERTS, TRI, TEX, RT, CLEAR
 from test_buffers import Buffers, BIND, DRAW
 from test_depth import Depth
 from test_depth_app import DepthApp, RESULT, driver, reference
@@ -139,7 +139,7 @@ class OwnerTest(unittest.TestCase):
             assert driver(capture.record,Board)==reference()
 
     def test_bootstrap(self):
-        for fault in (11,14,15,16,17,18,19,20):
+        for fault in (11,14,15,16,17,18,19,20,27):
             d=Board.__new__(Board)
             Image.__init__(d,'owner.pe')
             d.control(4,fault)
@@ -151,6 +151,28 @@ class OwnerTest(unittest.TestCase):
                 assert not d.control(11)
             d.control(4,0)
             d.finish()
+
+    def test_forcewake_fifo(self):
+        # The first group is already running. Do not let an apparent
+        # completion advance to the other engine without fresh credits.
+        for first,second,cmd in ((0x22030,0x2030,CLEAR+TRI),(0x2030,0x22030,TRI+CLEAR)):
+            for reg,value in ((0x1300b4,2),(0x1300bc,0xffffffff),(0x130094,3),
+                              (0x120000,8),(0x120008,20),(0x120008,0xffffffff)):
+                d=Board()
+                c=d.new()
+                assert d.get(d.bar+0x1300b0,4)==(0x10001,1,0x10001,1)
+                assert d.draw(c,STATES+cmd)==(0,0)
+                assert d.get(d.bar+first)[0] and not d.get(d.bar+second)[0]
+                assert d.control(12)
+                orig=d.get(d.bar+reg)[0]
+                d.put(d.bar+reg,word(value))
+                assert d.status(0)==LOST
+                assert not d.get(d.bar+second)[0] and d.get(d.bar+reg)[0]==value
+                assert d.summary()==(2,1,2) and d.stats()[4]
+                assert d.get(d.bar+0x1300b0)[0]==0x10001
+                d.put(d.bar+reg,word(orig))
+                d.close()
+                assert d.get(d.bar+0x1300b0,4)==(0x10000,0,0x10000,0)
 
     def test_alias_and_stop_failures(self):
         d=Board()

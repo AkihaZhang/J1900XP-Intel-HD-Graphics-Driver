@@ -8,6 +8,7 @@ enum { PAGE=4096, DMA=0x100000, USER=0x11000000, PHYS=0x3000000,
 _Alignas(PAGE) static U mmio[J19_BAR0_BYTES/4];
 _Alignas(PAGE) static Byte backing[DMA],stage[DMA];
 static j19_owner o;
+static j19_forcewake wake;
 static j19_pool pool;
 static j19_gtt_arena arena;
 static j19_link link;
@@ -25,9 +26,17 @@ static int held(void *p,U epoch) { return p==&o && epoch==EPOCH && fault!=7; }
 static int confirm(void *p,U epoch,U what)
 {
     if (!held(p,epoch)) return 0;
+    if (what==J19_GT_POWER) return 1;
     if (what==J19_GT_ACCESS) return !stopped && fault!=8;
     if (what==J19_GT_IDLE) return !o.window.port.busy;
     return what==J19_GT_STOPPED && stopped && fault!=9;
+}
+static int pause_gt(void *p)
+{
+    if (!held(p,EPOCH)) return 0;
+    mmio[0x1300b4/4]=mmio[0x1300b0/4]&1;
+    if (fault!=27) mmio[0x1300bc/4]=mmio[0x1300b8/4]&1;
+    return 1;
 }
 static int barrier(void *p,U how)
 {
@@ -174,7 +183,7 @@ static int start(U arg,U *out)
     j19_config cfg={800,600,3200,4,524288,50,J19_CONSTANT_ABSOLUTE,16};
     j19_dma_grant g={(U *)backing,PHYS,0,DMA,EPOCH,J19_MAP_REQUIRED,&o,held};
     j19_aperture m={mmio,sizeof mmio,0x0f318086,EPOCH,J19_WINDOW_REQUIRED,
-                    GPU,GPU+RANGE,&o,confirm,barrier};
+                    GPU,GPU+RANGE,&o,confirm,barrier,pause_gt,&wake};
     j19_platform host={&o,stage,DMA,process,ticks,expose,hide,capture,snapshot,store,wait,stop,reply};
     j19_layout layout;
     if (arg==2 || arg==16) {
@@ -192,6 +201,9 @@ static int start(U arg,U *out)
     if (fault==17) cfg.urb_kb=15;
     if (fault==18) host.wait=NULL;
     if (fault==19) m.bytes/=2;
+    mmio[0x130090/4]=mmio[0x130094/4]=1;
+    mmio[0x120008/4]=21;
+    if (!j19_gt_begin(&m)) return 0;
     if (!j19_owner_prepare(&o,&pool,&m,scratch,&host,&cfg,&layout)) return 0;
     if (layout.epoch!=EPOCH || link.device || j19_owner_prepare(&o,&pool,&m,scratch,&host,&cfg,&layout)) return 0;
     for (U i=0;i<2;i++) {
@@ -215,7 +227,8 @@ static int close_owner(void)
         if (mmio[PTE+i]!=(PHYS|1)) return 0;
         mmio[PTE+i]=0;
     }
-    return j19_pool_free(&pool,scratch,J19_DMA_SCRATCH) && j19_pool_close(&pool);
+    return j19_gt_end(&wake) && j19_pool_free(&pool,scratch,J19_DMA_SCRATCH) &&
+           j19_pool_close(&pool);
 }
 DWORD APIENTRY fixture_owner(U action,U arg,U *out)
 {

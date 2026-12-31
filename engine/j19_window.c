@@ -20,7 +20,7 @@ static int grant(W *w,U what)
 {
     const j19_aperture *m=&w->map;
     const j19_pool *p=w->pool;
-    return p && p->state==J19_POOL_OPEN && p->arena &&
+    return m->wake && m->wake->window==w && p && p->state==J19_POOL_OPEN && p->arena &&
         p->grant.epoch==m->epoch && p->arena->epoch==m->epoch &&
         p->arena->start==m->start && p->arena->end==m->end &&
         p->grant.held(p->grant.cookie,m->epoch) && m->confirm(m->cookie,m->epoch,what);
@@ -35,7 +35,8 @@ static int quiet(W *w)
 static int idle_owner(void *cookie,U epoch,U first,U end)
 {
     W *w=cookie;
-    return epoch==w->map.epoch && first==w->map.start && end==w->map.end && quiet(w);
+    return epoch==w->map.epoch && first==w->map.start && end==w->map.end &&
+           quiet(w) && j19_gt_live(&w->map);
 }
 static int pte_reg(W *w,U reg)
 {
@@ -53,7 +54,7 @@ static int read_pt(void *cookie,U reg,U *out)
 static int write_pt(void *cookie,U reg,U value)
 {
     W *w=cookie;
-    if (!quiet(w)) return 0;
+    if (!quiet(w) || !j19_gt_live(&w->map)) return 0;
     if (reg==J19_GFX_FLSH_CNTL) {
         if (value!=1) return 0;
     } else {
@@ -93,6 +94,7 @@ static int engines(void *cookie,U epoch)
 {
     W *w=cookie;
     if (w->state!=J19_W_ENGINES || epoch!=w->map.epoch || !grant(w,J19_GT_ACCESS) ||
+        !j19_gt_live(&w->map) ||
         !view(w,w->receipts,J19_DMA_RECEIPTS,0,PAGE)) return 0;
     for (U i=0;i<2;i++) {
         if (!view(w,w->channels[i].ring,J19_DMA_RING,0,PAGE) ||
@@ -134,9 +136,10 @@ static int tail(void *cookie,U reg,U offset)
     U busy=w->port.busy;
     if ((offset&7) || offset>=PAGE || offset!=w->port.published ||
         !((busy==J19_RCS && reg==0x2030) || (busy==J19_BCS && reg==0x22030)) ||
-        !engines(w,w->map.epoch)) return 0;
+        !engines(w,w->map.epoch) || !j19_gt_fifo(&w->map,0)) return 0;
     w->map.mmio[reg/4]=offset;
-    return 1;
+    /* Even on failure the write may have reached the engine. */
+    return j19_gt_live(&w->map);
 }
 static int receipt(void *cookie,U offset,U *serial,U *epoch)
 {
@@ -160,6 +163,8 @@ int j19_window_open(W *w,const j19_aperture *m,j19_pool *p,H scratch)
         p->arena->end!=m->end || !m->confirm(m->cookie,m->epoch,J19_GT_IDLE)) return 0;
     uintptr_t reg=(uintptr_t)m->mmio,dma=(uintptr_t)p->grant.cpu;
     if (reg<=dma?dma-reg<m->bytes:reg-dma<p->grant.bytes) return 0;
+    if (!j19_gt_live(m) || m->wake->window) return 0;
+    m->wake->window=w;
     w->map=*m; w->pool=p; w->state=J19_W_PAGES;
     if (!quiet(w) || !m->barrier(m->cookie,J19_RELEASE)) return fail(w);
     for (U i=0;i<PAGE/4;i++) if (s[i]) return fail(w);
@@ -300,7 +305,7 @@ int j19_window_post(W *w,const j19_post *post)
         w->port.busy || !engines(w,q->epoch)) return fail(w);
     const j19_job *j=q->jobs+q->index;
     if (!(j->engine==J19_RCS?uploaded(w,j):j->engine==J19_BCS && copy_job(w,j)) ||
-        !j19_port_post(&w->port,q,post)) return fail(w);
+        !j19_gt_fifo(&w->map,1) || !j19_port_post(&w->port,q,post)) return fail(w);
     return 1;
 }
 int j19_window_sample(W *w,U engine,j19_sample *sample)
@@ -318,11 +323,12 @@ int j19_window_stop(W *w)
 }
 int j19_window_close(W *w)
 {
-    if (!w || w->state!=J19_W_STOPPED || !quiet(w)) return 0;
+    if (!w || w->state!=J19_W_STOPPED || !quiet(w) || !j19_gt_live(&w->map)) return 0;
     if (w->table.state && w->table.state!=J19_PT_CLOSED && j19_pt_drain(&w->table))
         return 0;
     if (!publish(w)) return 0;
     w->state=J19_W_CLOSED;
+    w->map.wake->window=NULL; w->map.wake=NULL;
     w->map.mmio=NULL; w->map.cookie=NULL; w->pool=NULL; w->flow=NULL;
     for (U i=0;i<J19_DRAW_STORAGE/4;i++) w->image[i]=0;
     return 1;

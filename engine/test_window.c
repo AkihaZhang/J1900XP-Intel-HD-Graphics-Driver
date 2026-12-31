@@ -12,6 +12,7 @@ _Alignas(PAGE) static U mmio[J19_BAR0_BYTES/4];
 _Alignas(PAGE) static U mem[64*1024];
 static j19_pool pool;
 static j19_window w;
+static j19_forcewake wake;
 static j19_flow q;
 static j19_gtt_arena a;
 static j19_channel channels[2];
@@ -27,10 +28,18 @@ static int own(void *cookie,U epoch) { return cookie==&a && epoch==EPOCH && held
 static int confirm(void *cookie,U epoch,U what)
 {
     if (!own(cookie,epoch) || !power || what==deny) return 0;
+    if (what==J19_GT_POWER) return 1;
     if (what==J19_GT_ACCESS) return !stopped;
     if (what==J19_GT_IDLE) return idle;
     CHECK(what==J19_GT_STOPPED);
     return stopped;
+}
+static int pause_gt(void *cookie)
+{
+    if (!own(cookie,EPOCH)) return 0;
+    mmio[0x1300b4/4]=mmio[0x1300b0/4]&1;
+    mmio[0x1300bc/4]=mmio[0x1300b8/4]&1;
+    return 1;
 }
 static int barrier(void *cookie,U direction)
 {
@@ -58,6 +67,7 @@ static void start(void)
 {
     memset(&pool,0,sizeof pool);
     memset(&w,0,sizeof w);
+    memset(&wake,0,sizeof wake);
     memset(mmio,0,sizeof mmio);
     memset(mem,0xcc,sizeof mem);
     up.epoch=down.epoch=0;
@@ -66,10 +76,14 @@ static void start(void)
     CHECK(!j19_gtt_init(&a,EPOCH,GPU,RANGE));
     j19_dma_grant g={mem,PHYS,0,sizeof mem,EPOCH,J19_MAP_REQUIRED,&a,own};
     j19_aperture m={mmio,sizeof mmio,0x0f318086,EPOCH,J19_WINDOW_REQUIRED,
-                    GPU,GPU+RANGE,&a,confirm,barrier};
+                    GPU,GPU+RANGE,&a,confirm,barrier,pause_gt,&wake};
+    mmio[0x130090/4]=mmio[0x130094/4]=1;
+    mmio[0x120008/4]=21;
     CHECK(j19_pool_open(&pool,&a,&g));
     CHECK(j19_pool_new(&pool,J19_DMA_SCRATCH,PAGE,&scratch));
     for (U i=0;i<ENTRIES;i++) mmio[PTE0+i]=PHYS|1;
+    CHECK(!j19_window_open(&w,&m,&pool,scratch) && !w.state);
+    CHECK(j19_gt_begin(&m) && j19_gt_live(&m));
     for (U i=0;i<11;i++) {
         j19_aperture x=m;
         if (i==0) x.bytes/=2;
@@ -86,6 +100,7 @@ static void start(void)
         CHECK(!j19_window_open(&w,&x,&pool,scratch) && !w.state);
     }
     CHECK(j19_window_open(&w,&m,&pool,scratch));
+    CHECK(!j19_gt_end(&wake) && wake.window==&w);
     done=alloc(J19_DMA_RECEIPTS,PAGE);
     CHECK(!j19_flow_init(&q,&a,done,4088,4080,50));
     for (U i=0;i<2;i++) {
@@ -134,6 +149,8 @@ static void close_window(void)
     for (U i=0;i<ENTRIES;i++) mmio[PTE0+i]=0;
     CHECK(j19_pool_free(&pool,scratch,J19_DMA_SCRATCH));
     CHECK(j19_pool_close(&pool));
+    CHECK(j19_gt_end(&wake) && j19_gt_end(&wake));
+    CHECK(mmio[0x1300b0/4]==65536 && mmio[0x1300b8/4]==65536);
 }
 static void prepare(U depth)
 {
